@@ -4,6 +4,7 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.OpenableColumns;
+import android.util.Base64;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -15,58 +16,111 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 
 @CapacitorPlugin(name = "OpenFileBridge")
 public class OpenFileBridgePlugin extends Plugin {
-    private static final int MAX_TEXT_FILE_BYTES = 10 * 1024 * 1024;
 
+    /**
+     * Receives Android ACTION_VIEW / ACTION_EDIT files, ACTION_SEND shared content,
+     * and ACTION_PROCESS_TEXT selections. Hyecode does not impose a character-count
+     * cap on selected/shared text. The Android intent itself may still be subject to
+     * the operating system's Binder transaction-size constraints.
+     */
     @PluginMethod
     public void consumePendingFile(PluginCall call) {
         Intent intent = getActivity().getIntent();
-        if (intent == null || intent.getData() == null || !isOpenAction(intent.getAction())) {
-            JSObject empty = new JSObject();
-            empty.put("available", false);
-            call.resolve(empty);
+        if (intent == null || !isOpenAction(intent.getAction())) {
+            resolveUnavailable(call);
             return;
         }
-        Uri uri = intent.getData();
-        try {
-            getContext().getContentResolver().takePersistableUriPermission(
-                uri, intent.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            );
-        } catch (Exception ignored) { /* Many providers grant temporary rather than persistable access. */ }
 
+        final String action = intent.getAction();
         try {
+            if (Intent.ACTION_PROCESS_TEXT.equals(action)) {
+                CharSequence selected = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT);
+                if (selected != null) {
+                    JSObject result = new JSObject();
+                    result.put("available", true);
+                    result.put("kind", "text");
+                    result.put("name", "shared-selection.txt");
+                    result.put("content", selected.toString());
+                    result.put("mimeType", "text/plain");
+                    result.put("uri", "");
+                    clearConsumedIntent();
+                    call.resolve(result);
+                    return;
+                }
+            }
+
+            if (Intent.ACTION_SEND.equals(action)) {
+                CharSequence sharedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+                if (sharedText != null) {
+                    JSObject result = new JSObject();
+                    result.put("available", true);
+                    result.put("kind", "text");
+                    result.put("name", "shared-content.txt");
+                    result.put("content", sharedText.toString());
+                    result.put("mimeType", "text/plain");
+                    result.put("uri", "");
+                    clearConsumedIntent();
+                    call.resolve(result);
+                    return;
+                }
+            }
+
+            Uri uri = intent.getData();
+            if (uri == null && Intent.ACTION_SEND.equals(action)) {
+                Object stream = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+                if (stream instanceof Uri) uri = (Uri) stream;
+            }
+            if (uri == null) {
+                resolveUnavailable(call);
+                return;
+            }
+
+            try {
+                getContext().getContentResolver().takePersistableUriPermission(
+                    uri, intent.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                );
+            } catch (Exception ignored) {
+                // Many providers grant temporary, not persistable, URI permissions.
+            }
+
             String name = displayName(uri);
+            String mimeType = getContext().getContentResolver().getType(uri);
+            if (mimeType == null || mimeType.trim().isEmpty()) mimeType = mimeFromName(name);
+
             byte[] bytes;
             try (InputStream input = getContext().getContentResolver().openInputStream(uri);
                  ByteArrayOutputStream output = new ByteArrayOutputStream()) {
                 if (input == null) throw new IllegalStateException("Android could not open this file.");
-                byte[] buffer = new byte[8192];
+                byte[] buffer = new byte[32 * 1024];
                 int count;
-                while ((count = input.read(buffer)) != -1) {
-                    if (output.size() + count > MAX_TEXT_FILE_BYTES) {
-                        throw new IllegalArgumentException("This file is larger than 10 MB. Open it from a project folder instead.");
-                    }
-                    output.write(buffer, 0, count);
-                }
+                while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
                 bytes = output.toByteArray();
             }
-            String content = new String(bytes, StandardCharsets.UTF_8);
-            if (content.indexOf('\u0000') >= 0) throw new IllegalArgumentException("This looks like a binary file, not a text/code file.");
+
             JSObject result = new JSObject();
             result.put("available", true);
             result.put("name", name);
-            result.put("content", content);
             result.put("uri", uri.toString());
-            result.put("mimeType", getContext().getContentResolver().getType(uri));
+            result.put("mimeType", mimeType);
+
+            if (isTextFile(name, mimeType, bytes)) {
+                String content = new String(bytes, StandardCharsets.UTF_8);
+                result.put("kind", "file");
+                result.put("content", content);
+            } else {
+                result.put("kind", "file");
+                result.put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP));
+            }
+
+            clearConsumedIntent();
             call.resolve(result);
-            // Clear the data intent so a resume/poll does not reopen the same document.
-            getActivity().setIntent(new Intent(getActivity(), MainActivity.class));
         } catch (Exception error) {
-            // Do not retry an unsupported document on every foreground poll.
-            getActivity().setIntent(new Intent(getActivity(), MainActivity.class));
-            call.reject(error.getMessage() == null ? "Could not open this file in Hyecode." : error.getMessage(), error);
+            clearConsumedIntent();
+            call.reject(error.getMessage() == null ? "Could not open this file or shared content in Hyecode." : error.getMessage(), error);
         }
     }
 
@@ -94,7 +148,45 @@ public class OpenFileBridgePlugin extends Plugin {
     }
 
     private boolean isOpenAction(String action) {
-        return Intent.ACTION_VIEW.equals(action) || Intent.ACTION_EDIT.equals(action) || Intent.ACTION_SEND.equals(action);
+        return Intent.ACTION_VIEW.equals(action)
+            || Intent.ACTION_EDIT.equals(action)
+            || Intent.ACTION_SEND.equals(action)
+            || Intent.ACTION_PROCESS_TEXT.equals(action);
+    }
+
+    private void resolveUnavailable(PluginCall call) {
+        JSObject empty = new JSObject();
+        empty.put("available", false);
+        call.resolve(empty);
+    }
+
+    private void clearConsumedIntent() {
+        getActivity().setIntent(new Intent(getActivity(), MainActivity.class));
+    }
+
+    private boolean isTextFile(String name, String mimeType, byte[] bytes) {
+        String mime = mimeType == null ? "" : mimeType.toLowerCase(Locale.ROOT);
+        String lower = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        if (mime.startsWith("text/") || mime.contains("json") || mime.contains("xml") || mime.contains("javascript")) return true;
+        String[] textExtensions = {".txt", ".md", ".mdx", ".html", ".htm", ".css", ".scss", ".js", ".jsx", ".mjs", ".ts", ".tsx", ".json", ".jsonc", ".xml", ".svg", ".yaml", ".yml", ".toml", ".ini", ".py", ".java", ".kt", ".kts", ".c", ".h", ".cpp", ".hpp", ".cs", ".go", ".rs", ".php", ".rb", ".swift", ".dart", ".sql", ".sh", ".bash", ".gradle", ".env", ".gitignore", ".dockerfile", ".log"};
+        for (String extension : textExtensions) if (lower.endsWith(extension)) return true;
+        for (byte value : bytes) if (value == 0) return false;
+        return "application/octet-stream".equals(mime) && bytes.length < 2 * 1024 * 1024;
+    }
+
+    private String mimeFromName(String name) {
+        String lower = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".svg")) return "image/svg+xml";
+        if (lower.endsWith(".png")) return "image/png";
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+        if (lower.endsWith(".gif")) return "image/gif";
+        if (lower.endsWith(".webp")) return "image/webp";
+        if (lower.endsWith(".mp3")) return "audio/mpeg";
+        if (lower.endsWith(".wav")) return "audio/wav";
+        if (lower.endsWith(".ogg")) return "audio/ogg";
+        if (lower.endsWith(".mp4")) return "video/mp4";
+        if (lower.endsWith(".pdf")) return "application/pdf";
+        return "application/octet-stream";
     }
 
     private String displayName(Uri uri) {
