@@ -6,9 +6,9 @@ import JSZip from 'jszip'
 import {
   Menu, Plus, FolderPlus, Edit3, X, Search, Wand2, FileCode,
   BookOpen, HelpCircle, Terminal, Copy, AlertCircle, ChevronRight,
-  ChevronDown, Upload, FolderOpen, FolderTree,
+  ChevronDown, Upload, FolderOpen, Folder as FolderClosed, FolderTree,
   File, Bot, MoreVertical, Play, Save, ArrowUp, ArrowDown,
-  Trash2, RotateCcw, ChevronUp, Clock, Check,
+  Trash2, RotateCcw, ChevronUp, Clock, Check, FileJson, FileImage, FileAudio, FileVideo, FileArchive, FileText, FileCode2, Music2, Keyboard, ClipboardList, Undo2, Redo2, Move, Eye,
   PlayCircle,
   Replace, Command, Bug, FileSearch, Monitor, Smartphone, Tablet, ExternalLink, RefreshCw, CheckCircle2, Settings, Cloud, Download, Wifi, ShieldCheck, Link2, Unplug
 } from 'lucide-react'
@@ -18,6 +18,86 @@ import { terms } from './terms.js'
 import { registerHyecodeIntelliSense } from './intellisense.js'
 
 const FILE_EXT = ['.js','.jsx','.mjs','.cjs','.ts','.tsx','.mts','.cts','.html','.htm','.env','.gitignore','.dockerignore','.editorconfig','.prettierrc','.eslintrc','.babelrc','.npmrc','.nvmrc','.htaccess','.css','.scss','.sass','.less','.json','.jsonc','.md','.mdx','.txt','.xml','.svg','.yaml','.yml','.toml','.ini','.py','.pyw','.ipynb','.java','.kt','.kts','.c','.h','.cc','.cpp','.cxx','.hpp','.cs','.go','.rs','.php','.rb','.swift','.dart','.sql','.sh','.bash','.zsh','.ps1','.bat','.cmd','.lua','.r','.R','.pl','.ex','.exs','.erl','.hrl','.clj','.cljs','.scala','.sc','.groovy','.gradle','.vue','.svelte','.astro','.graphql','.gql','.proto','.dockerfile','.makefile','.mk','.tf','.hcl','.sol','.wasm','.asm','.s','.v','.vhd','.vhdl']
+const extensionOf = (name = '') => {
+  const base = String(name).split('/').pop().toLowerCase()
+  const dot = base.lastIndexOf('.')
+  return dot >= 0 ? base.slice(dot) : ''
+}
+const mediaKindForFile = (name = '', mimeType = '') => {
+  const ext = extensionOf(name)
+  const mime = String(mimeType || '').toLowerCase()
+  if (mime === 'image/svg+xml') return 'svg'
+  if (mime.startsWith('image/')) return 'image'
+  if (mime.startsWith('audio/')) return 'audio'
+  if (mime.startsWith('video/')) return 'video'
+  if (mime === 'application/pdf') return 'pdf'
+  if (mime.includes('zip') || mime.includes('compressed')) return 'archive'
+  if (['.png','.jpg','.jpeg','.gif','.webp','.avif','.bmp','.ico','.tif','.tiff'].includes(ext)) return 'image'
+  if (['.mp3','.wav','.ogg','.oga','.m4a','.aac','.flac','.opus'].includes(ext)) return 'audio'
+  if (['.mp4','.webm','.mov','.m4v','.avi','.mkv'].includes(ext)) return 'video'
+  if (ext === '.pdf') return 'pdf'
+  if (ext === '.svg') return 'svg'
+  if (['.zip','.gz','.7z','.rar','.tar'].includes(ext)) return 'archive'
+  if (['.json','.jsonc'].includes(ext)) return 'json'
+  if (['.md','.mdx','.txt','.log'].includes(ext)) return 'text'
+  return 'code'
+}
+const mimeForFile = (name = '') => ({
+  '.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.gif':'image/gif','.webp':'image/webp','.avif':'image/avif','.bmp':'image/bmp','.ico':'image/x-icon','.tif':'image/tiff','.tiff':'image/tiff','.svg':'image/svg+xml',
+  '.mp3':'audio/mpeg','.wav':'audio/wav','.ogg':'audio/ogg','.oga':'audio/ogg','.m4a':'audio/mp4','.aac':'audio/aac','.flac':'audio/flac','.opus':'audio/opus',
+  '.mp4':'video/mp4','.webm':'video/webm','.mov':'video/quicktime','.m4v':'video/mp4','.avi':'video/x-msvideo','.mkv':'video/x-matroska','.pdf':'application/pdf','.zip':'application/zip','.gz':'application/gzip','.7z':'application/x-7z-compressed','.rar':'application/vnd.rar','.tar':'application/x-tar'
+}[extensionOf(name)] || 'application/octet-stream')
+const FileTypeIcon = ({ name, mimeType = '', size = 14 }) => {
+  const kind = mediaKindForFile(name, mimeType)
+  const ext = extensionOf(name)
+  if (kind === 'image' || kind === 'svg') return <FileImage size={size} color={kind === 'svg' ? '#c792ea' : '#65b98a'} />
+  if (kind === 'audio') return <FileAudio size={size} color="#b18be8" />
+  if (kind === 'video') return <FileVideo size={size} color="#e6a15b" />
+  if (kind === 'pdf') return <FileText size={size} color="#ef7777" />
+  if (kind === 'archive') return <FileArchive size={size} color="#d6b65c" />
+  if (kind === 'json') return <FileJson size={size} color="#e5c65b" />
+  if (kind === 'text') return <FileText size={size} color="#8eabca" />
+  if (['.html','.htm','.js','.jsx','.ts','.tsx','.css','.scss','.py','.java','.kt','.cpp','.c','.h','.php','.go','.rs'].includes(ext)) return <FileCode2 size={size} color="#63a9e8" />
+  return <File size={size} color="#9299a3" />
+}
+const clipboardDb = () => new Promise((resolve, reject) => {
+  if (!('indexedDB' in window)) return reject(new Error('IndexedDB is unavailable'))
+  const request = indexedDB.open('hyecode-clipboard', 1)
+  request.onupgradeneeded = () => { const db = request.result; if (!db.objectStoreNames.contains('entries')) db.createObjectStore('entries', { keyPath: 'id' }) }
+  request.onsuccess = () => resolve(request.result)
+  request.onerror = () => reject(request.error || new Error('Clipboard database could not be opened'))
+})
+const writeClipboardEntry = async entry => {
+  const db = await clipboardDb()
+  return new Promise((resolve, reject) => { const tx = db.transaction('entries', 'readwrite'); tx.objectStore('entries').put(entry); tx.oncomplete = () => resolve(entry); tx.onerror = () => reject(tx.error || new Error('Clipboard write failed')) })
+}
+const readClipboardEntries = async () => {
+  const db = await clipboardDb()
+  return new Promise((resolve, reject) => { const tx = db.transaction('entries', 'readonly'); const request = tx.objectStore('entries').getAll(); request.onsuccess = () => resolve((request.result || []).sort((a,b) => b.createdAt - a.createdAt)); request.onerror = () => reject(request.error || new Error('Clipboard read failed')) })
+}
+const deleteClipboardEntry = async id => {
+  const db = await clipboardDb()
+  return new Promise((resolve, reject) => { const tx = db.transaction('entries', 'readwrite'); tx.objectStore('entries').delete(id); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error) })
+}
+const workspaceRecoveryDb = () => new Promise((resolve, reject) => {
+  if (!('indexedDB' in window)) return reject(new Error('IndexedDB is unavailable'))
+  const request = indexedDB.open('hyecode-workspace-recovery', 1)
+  request.onupgradeneeded = () => { const db = request.result; if (!db.objectStoreNames.contains('snapshots')) db.createObjectStore('snapshots') }
+  request.onsuccess = () => resolve(request.result)
+  request.onerror = () => reject(request.error || new Error('Recovery database could not be opened'))
+})
+const saveWorkspaceRecovery = async snapshot => {
+  const db = await workspaceRecoveryDb()
+  return new Promise((resolve, reject) => { const tx = db.transaction('snapshots', 'readwrite'); tx.objectStore('snapshots').put(snapshot, 'latest'); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error || new Error('Recovery snapshot could not be saved')) })
+}
+const readWorkspaceRecovery = async () => {
+  const db = await workspaceRecoveryDb()
+  return new Promise((resolve, reject) => { const tx = db.transaction('snapshots', 'readonly'); const request = tx.objectStore('snapshots').get('latest'); request.onsuccess = () => resolve(request.result || null); request.onerror = () => reject(request.error || new Error('Recovery snapshot could not be read')) })
+}
+const clearWorkspaceRecovery = async () => {
+  const db = await workspaceRecoveryDb()
+  return new Promise((resolve, reject) => { const tx = db.transaction('snapshots', 'readwrite'); tx.objectStore('snapshots').delete('latest'); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error || new Error('Recovery snapshot could not be cleared')) })
+}
 const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`
 const languageForFile = (name = '') => {
   const lower = name.toLowerCase(); const ext = lower.includes('.') ? `.${lower.split('.').pop()}` : lower
@@ -132,6 +212,8 @@ class ErrorBoundary extends Component {
   }
 }
 
+const FilePlusFallback = () => <span style={{fontSize:15,lineHeight:1}}>＋</span>
+const ScissorsFallback = () => <span style={{fontSize:15,lineHeight:1}}>✂</span>
 const ProblemsNavIcon = ({ size = 22 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3.25 22 20.5H2L12 3.25Z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round"/><path d="M12 9v5.1" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/><circle cx="12" cy="17.2" r=".9" fill="currentColor"/></svg>
 
 const BrandSplash = () => (
@@ -197,13 +279,29 @@ const HyeEditorCore = () => {
   const [previewErrors, setPreviewErrors] = useState([])
   const [projectHistory, setProjectHistory] = useState(() => safeStorage.get('hye_history', []))
   const [showPermissionNotice, setShowPermissionNotice] = useState(() => !safeStorage.get('hye_permission_notice_dismissed', false) && !window.Capacitor?.isNativePlatform?.())
-  const [recoveryAvailable, setRecoveryAvailable] = useState(() => { const saved = safeStorage.get('hye_recovery', null); return Boolean(saved?.files?.some(file => file.dirty)) })
+  const [recoveryAvailable, setRecoveryAvailable] = useState(false)
   const [globalSearch, setGlobalSearch] = useState('')
   const [globalReplace, setGlobalReplace] = useState('')
   const [globalCaseSensitive, setGlobalCaseSensitive] = useState(false)
   const [paletteQuery, setPaletteQuery] = useState('')
   const [previewViewport, setPreviewViewport] = useState('responsive')
   const [problemFilter, setProblemFilter] = useState('all')
+  const [showCodingKeyboard, setShowCodingKeyboard] = useState(false)
+  const [keyboardMode, setKeyboardMode] = useState('abc')
+  const [keyboardShift, setKeyboardShift] = useState(false)
+  const [svgPreview, setSvgPreview] = useState(false)
+  const [dropTargetId, setDropTargetId] = useState(null)
+  const [clipboardItems, setClipboardItems] = useState([])
+  const [clipboardError, setClipboardError] = useState('')
+  const clipboardItemsRef = useRef([])
+  const recoverySnapshotRef = useRef(null)
+  const longPressRef = useRef(null)
+  const touchDragRef = useRef(null)
+  const touchDragStartRef = useRef(null)
+  const touchDragTimerRef = useRef(null)
+  const suppressTreeClickRef = useRef(false)
+  const pendingSharedTextRef = useRef('')
+  const pendingSharedNameRef = useRef('shared-selection.txt')
 
   const [debugEntries, setDebugEntries] = useState([])
   const [consoleFilter, setConsoleFilter] = useState('all')
@@ -230,9 +328,7 @@ const HyeEditorCore = () => {
     return () => window.clearTimeout(splashTimer)
   }, [])
 
-  // Receive files opened from Android's file manager (ACTION_VIEW / ACTION_EDIT).
-  // Poll only while the WebView is visible so files opened while Hyecode is already
-  // running are picked up without requiring an app restart.
+  // Receive Android Open with / Share / Process Text requests into an independent temporary workspace.
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return
     let disposed = false
@@ -243,20 +339,30 @@ const HyeEditorCore = () => {
       try {
         const result = await OpenFileBridge.consumePendingFile()
         if (disposed || !result?.available) return
-        const name = String(result.name || 'opened-file.txt')
-        const content = String(result.content ?? '')
-        const uri = String(result.uri || '')
-        const id = `external-${uid()}`
-        const item = { id, name, path: uri || name, externalUri: uri, type: 'file', content, dirty: false, binary: false, unreadable: false }
-        setFiles(previous => [item, ...previous.filter(file => file.externalUri !== uri)])
-        setOpenFiles(previous => [id, ...previous.filter(openId => !filesRef.current.some(file => file.externalUri === uri && file.id === openId))])
+        const name = String(result.name || (result.kind === 'text' ? 'shared-selection.txt' : 'opened-file.txt'))
+        const incomingMime = result.mimeType || mimeForFile(name)
+        const incomingKind = mediaKindForFile(name, incomingMime)
+        const id = `temporary-${uid()}`
+        const item = {
+          id, name, path: `temporary://${id}`, type: 'file', temporary: true,
+          origin: result.kind === 'text' ? 'Android text selection/share' : 'Android file manager',
+          content: String(result.content ?? ''), mediaDataUrl: result.base64 ? `data:${result.mimeType || mimeForFile(name)};base64,${result.base64}` : '',
+          externalUri: result.uri || '', mimeType: incomingMime, mediaKind: incomingKind,
+          dirty: false, binary: Boolean(result.base64) || ['image','audio','video','pdf','archive'].includes(incomingKind), unreadable: false
+        }
+        if (result.kind === 'text') { pendingSharedTextRef.current = item.content; pendingSharedNameRef.current = item.name }
+        setFiles(previous => [item, ...previous.filter(file => file.temporary !== true || file.externalUri !== item.externalUri)])
+        filesRef.current = [item, ...filesRef.current.filter(file => file.temporary !== true || file.externalUri !== item.externalUri)]
+        setOpenFiles(previous => [id, ...previous])
         setActiveId(id)
-        setActiveOverlay(null)
-        setStatus(`Opened ${name} from Android`)
+        setActiveOverlay(result.kind === 'text' ? 'shareDestination' : null)
+        setShowCodingKeyboard(false)
+        setSvgPreview(false)
+        setStatus(result.kind === 'text' ? `Received complete selection · ${item.content.length.toLocaleString()} characters` : `Opened ${name} in temporary workspace`)
       } catch (error) {
         if (!disposed) {
-          setStatus(`Could not open external file: ${error?.message || 'unsupported file'}`)
-          addDebugEntry('warn', `Android file open failed: ${error?.message || error}`)
+          setStatus(`Could not open shared content: ${error?.message || 'unsupported content'}`)
+          addDebugEntry('warn', `Android file/share failed: ${error?.message || error}`)
         }
       } finally { checking = false }
     }
@@ -265,16 +371,17 @@ const HyeEditorCore = () => {
     window.addEventListener('focus', receiveExternalFile)
     document.addEventListener('visibilitychange', onVisible)
     receiveExternalFile()
-    return () => {
-      disposed = true
-      window.clearInterval(timer)
-      window.removeEventListener('focus', receiveExternalFile)
-      document.removeEventListener('visibilitychange', onVisible)
-    }
+    return () => { disposed = true; window.clearInterval(timer); window.removeEventListener('focus', receiveExternalFile); document.removeEventListener('visibilitychange', onVisible) }
   }, [])
 
   useEffect(() => { debugEntriesRef.current = debugEntries }, [debugEntries])
   useEffect(() => { filesRef.current = files }, [files])
+  useEffect(() => { clipboardItemsRef.current = clipboardItems }, [clipboardItems])
+  useEffect(() => {
+    let active = true
+    readClipboardEntries().then(entries => { if (active) setClipboardItems(entries) }).catch(error => { if (active) setClipboardError(error.message || 'Clipboard history unavailable') })
+    return () => { active = false }
+  }, [])
   useEffect(() => {
     if (!monacoRef.current || !intelliSenseRef.current) return
     intelliSenseRef.current.syncWorkspaceModels()
@@ -302,13 +409,45 @@ const HyeEditorCore = () => {
   }, [])
 
   useEffect(() => {
-    if (!workspacePath || !files.length) return
-    const timer = window.setTimeout(() => {
-      safeStorage.set('hye_recovery', { workspacePath, files, openFiles, activeId, savedAt: Date.now() })
+    let cancelled = false
+    const loadRecovery = async () => {
+      try {
+        const snapshot = await readWorkspaceRecovery()
+        const fallback = snapshot || safeStorage.get('hye_recovery', null)
+        if (cancelled) return
+        recoverySnapshotRef.current = fallback
+        setRecoveryAvailable(Boolean(fallback?.files?.some(file => file.dirty)))
+      } catch {
+        const fallback = safeStorage.get('hye_recovery', null)
+        if (cancelled) return
+        recoverySnapshotRef.current = fallback
+        setRecoveryAvailable(Boolean(fallback?.files?.some(file => file.dirty)))
+      }
+    }
+    loadRecovery()
+    return () => { cancelled = true }
+  }, [])
+
+  useEffect(() => {
+    if (!files.length || (!workspacePath && !files.some(file => file.temporary && file.dirty))) return
+    const recoveryFiles = files.map(file => ({ ...file, mediaDataUrl: file.temporary ? file.mediaDataUrl : undefined }))
+    const snapshot = { workspacePath, files: recoveryFiles, openFiles, activeId, savedAt: Date.now() }
+    const timer = window.setTimeout(async () => {
+      try {
+        await saveWorkspaceRecovery(snapshot)
+        recoverySnapshotRef.current = snapshot
+      } catch (error) {
+        // Keep a best-effort legacy fallback if IndexedDB is unavailable.
+        safeStorage.set('hye_recovery', snapshot)
+      }
       setRecoveryAvailable(files.some(file => file.dirty))
     }, 650)
     return () => window.clearTimeout(timer)
   }, [files, workspacePath, openFiles, activeId])
+
+  useEffect(() => {
+    readClipboardEntries().then(setClipboardItems).catch(error => setClipboardError(error.message || 'Clipboard history unavailable'))
+  }, [])
 
   useEffect(() => {
     const onKeys = (event) => {
@@ -343,7 +482,7 @@ const HyeEditorCore = () => {
     const normalizePath = value => (value || '').replace(/\\/g, '/').replace(/\/+$/, '')
     const binaryExtensions = new Set([
       '.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.ico', '.bmp', '.tif', '.tiff',
-      '.mp3', '.wav', '.ogg', '.mp4', '.mov', '.avi', '.mkv', '.pdf', '.zip', '.gz', '.7z',
+      '.mp3', '.wav', '.ogg', '.oga', '.m4a', '.aac', '.flac', '.opus', '.mp4', '.webm', '.mov', '.m4v', '.avi', '.mkv', '.pdf', '.zip', '.gz', '.7z',
       '.rar', '.tar', '.exe', '.dll', '.so', '.class', '.jar', '.pyc', '.wasm', '.woff',
       '.woff2', '.ttf', '.otf', '.eot', '.sqlite', '.db', '.bin', '.apk', '.aab'
     ])
@@ -391,16 +530,20 @@ const HyeEditorCore = () => {
             addDebugEntry('warn', `Could not read file ${fullPath}: ${error?.message || error}`)
           }
         }
-        result.push({ id: uid(), name: entry.name, path: fullPath, type: 'file', content, dirty: false, binary, unreadable })
+        result.push({ id: uid(), name: entry.name, path: fullPath, type: 'file', content, dirty: false, binary, unreadable, mediaKind: mediaKindForFile(entry.name), mimeType: mimeForFile(entry.name) })
       }
       return result
     }
     try {
       const loaded = await scan(cleanPath)
-      setFiles(loaded)
+      // Temporary/external files are independent workspaces and must survive project switching.
+      const retainedTemporary = filesRef.current.filter(file => file.temporary)
+      const combined = [...loaded, ...retainedTemporary]
+      filesRef.current = combined
+      setFiles(combined)
       const firstFile = loaded.find(file => file.type === 'file' && !file.binary && !file.unreadable)
-      setActiveId(firstFile?.id || null)
-      setOpenFiles(firstFile ? [firstFile.id] : [])
+      setActiveId(firstFile?.id || retainedTemporary[0]?.id || null)
+      setOpenFiles(firstFile ? [firstFile.id, ...retainedTemporary.map(file => file.id)] : retainedTemporary.map(file => file.id))
       setWorkspacePath(cleanPath)
       setSelectedFolder(cleanPath)
       const normalizedRoot = normalizePath(cleanPath)
@@ -444,6 +587,178 @@ const HyeEditorCore = () => {
   }
 
   const openTab = (id) => { setActiveId(id); setOpenFiles(previous => previous.includes(id) ? previous : [...previous, id]) }
+  const refreshClipboard = async () => { try { setClipboardItems(await readClipboardEntries()); setClipboardError('') } catch (error) { setClipboardError(error.message || 'Clipboard history unavailable') } }
+  const clearRecoveryIfClean = async (currentFiles = filesRef.current) => {
+    if (currentFiles.some(file => file.dirty)) return
+    try { await clearWorkspaceRecovery() } catch {}
+    safeStorage.set('hye_recovery', null)
+    recoverySnapshotRef.current = null
+    setRecoveryAvailable(false)
+  }
+  const storeInternalClipboard = async (text, action = 'copy') => {
+    const value = String(text ?? '')
+    if (!value.length) { setStatus('Select some text first'); return }
+    const entry = { id: uid(), text: value, action, createdAt: Date.now(), characters: value.length }
+    try { await writeClipboardEntry(entry); await refreshClipboard() }
+    catch (error) { setClipboardItems(previous => [entry, ...previous]); setClipboardError(`This copy is available for this session, but persistent storage failed: ${error.message || 'storage unavailable'}`) }
+    try { await navigator.clipboard?.writeText(value) } catch { /* Android/system clipboard access is optional; Hyecode's own clipboard remains authoritative. */ }
+    setStatus(`Copied ${value.length.toLocaleString()} characters to Hyecode Clipboard`)
+  }
+  const copyCurrentSelection = async (cut = false) => {
+    const editor = editorRef.current
+    const model = editor?.getModel()
+    const selection = editor?.getSelection()
+    if (!editor || !model || !selection || selection.isEmpty()) { setStatus('Select code before copying'); return }
+    const selected = model.getValueInRange(selection)
+    await storeInternalClipboard(selected, cut ? 'cut' : 'copy')
+    if (cut) editor.executeEdits('hyecode-cut', [{ range: selection, text: '' }])
+    editor.focus()
+  }
+  const pasteInternalClipboard = async (entry = clipboardItemsRef.current[0]) => {
+    if (!entry || typeof entry.text !== 'string') { setStatus('Hyecode Clipboard is empty'); return }
+    insertCode(entry.text)
+    setStatus(`Pasted ${entry.text.length.toLocaleString()} characters from Hyecode Clipboard`)
+  }
+  const handleEditorCopyEvent = event => {
+    if (!event.target?.closest?.('.monaco-editor')) return
+    const editor = editorRef.current
+    const model = editor?.getModel()
+    const selection = editor?.getSelection()
+    if (!model || !selection || selection.isEmpty()) return
+    const value = model.getValueInRange(selection)
+    try { event.clipboardData?.setData('text/plain', value) } catch {}
+    event.preventDefault()
+    storeInternalClipboard(value, 'copy')
+  }
+  const handleEditorCutEvent = event => {
+    if (!event.target?.closest?.('.monaco-editor')) return
+    const editor = editorRef.current
+    const model = editor?.getModel()
+    const selection = editor?.getSelection()
+    if (!model || !selection || selection.isEmpty()) return
+    event.preventDefault()
+    copyCurrentSelection(true)
+  }
+  const handleEditorPasteEvent = event => {
+    if (!event.target?.closest?.('.monaco-editor')) return
+    const systemText = event.clipboardData?.getData('text/plain')
+    const internalEntry = clipboardItemsRef.current[0]
+    if (typeof systemText === 'string' && systemText.length) {
+      event.preventDefault()
+      storeInternalClipboard(systemText, 'paste')
+      insertCode(systemText)
+    } else if (internalEntry?.text) {
+      event.preventDefault()
+      pasteInternalClipboard(internalEntry)
+    }
+  }
+  const getKeyboardSuggestions = (file, editor) => {
+    const language = languageForFile(file?.name || '')
+    const position = editor?.getPosition()
+    const model = editor?.getModel()
+    const word = position && model ? (model.getWordAtPosition(position)?.word || '') : ''
+    const library = {
+      javascript: ['const','let','function','return','if','else','for','while','async','await','try','catch','console.log','document.querySelector','addEventListener','map','filter','useState','useEffect'],
+      typescript: ['const','let','interface','type','enum','string','number','boolean','unknown','void','async','Promise','function','return'],
+      html: ['div','section','main','header','footer','button','input','form','label','img','a','script','style','class','id','aria-label'],
+      css: ['display','flex','grid','position','padding','margin','gap','width','height','color','background','border','transform','@media',':hover'],
+      python: ['def','class','return','if','elif','else','for','while','import','from','try','except','with','async','await','print'],
+      json: ['true','false','null'],
+      xml: ['xmlns','viewBox','width','height','fill','stroke','path','g']
+    }
+    const choices = library[language] || ['const','function','return','class','import','export','if','else','for','while','try','catch']
+    const filtered = word ? choices.filter(item => item.toLowerCase().startsWith(word.toLowerCase()) && item.toLowerCase() !== word.toLowerCase()) : choices.slice(0, 7)
+    return (filtered.length ? filtered : choices.slice(0, 5)).slice(0, 7)
+  }
+  const insertKeyboardSuggestion = suggestion => {
+    const editor = editorRef.current
+    const model = editor?.getModel()
+    const position = editor?.getPosition()
+    if (!editor || !model || !position) return insertEditorText(suggestion)
+    const word = model.getWordAtPosition(position)
+    const range = word
+      ? { startLineNumber: position.lineNumber, endLineNumber: position.lineNumber, startColumn: word.startColumn, endColumn: word.endColumn }
+      : { startLineNumber: position.lineNumber, endLineNumber: position.lineNumber, startColumn: position.column, endColumn: position.column }
+    editor.executeEdits('hyecode-keyboard-suggestion', [{ range, text: suggestion, forceMoveMarkers: true }])
+    editor.focus()
+  }
+  const insertEditorText = (text, pair = false) => {
+    const editor = editorRef.current
+    const model = editor?.getModel()
+    if (!editor || !model) return
+    const selection = editor.getSelection()
+    const value = String(text)
+    const closing = ({'(':')','[':']','{':'}','<':'>','"':'"',"'":"'",'`':'`'})[value]
+    const insert = pair && closing ? value + closing : value
+    editor.executeEdits('hyecode-coding-keyboard', [{ range: selection, text: insert, forceMoveMarkers: true }])
+    if (pair && closing && selection.isEmpty()) {
+      const position = editor.getPosition()
+      editor.setPosition({ lineNumber: position.lineNumber, column: Math.max(1, position.column - closing.length) })
+    }
+    editor.focus()
+  }
+  const openWorkspaceFile = async item => {
+    if (!item || item.type !== 'file') return
+    if (item.binary && !item.mediaDataUrl && !item.temporary) {
+      try {
+        const result = await Filesystem.readFile({ path: item.path, directory: Directory.ExternalStorage })
+        const raw = typeof result?.data === 'string' ? result.data : ''
+        const updated = { ...item, mediaDataUrl: raw ? `data:${item.mimeType || mimeForFile(item.name)};base64,${raw}` : '' }
+        setFiles(previous => previous.map(file => file.id === item.id ? updated : file))
+      } catch (error) { setStatus(`Could not open ${item.name}: ${error.message || 'media read failed'}`); return }
+    }
+    openTab(item.id)
+    setSvgPreview(false)
+    setSelectedFolder(item.temporary ? selectedFolder : getParentPath(item.path))
+    setActiveOverlay(null)
+    setShowCodingKeyboard(false)
+  }
+  const saveTemporaryAs = async () => {
+    if (!activeFile?.temporary) return
+    const suggested = `${workspacePath ? `${workspacePath.replace(/\/$/, '')}/` : '/storage/emulated/0/Download/'}${activeFile.name}`
+    const destination = window.prompt('Save this temporary file to an Android storage path:', suggested)?.trim()
+    if (!destination) return
+    try {
+      if (activeFile.binary && activeFile.mediaDataUrl?.includes(';base64,')) {
+        const base64 = activeFile.mediaDataUrl.split(';base64,')[1]
+        await Filesystem.writeFile({ path: destination, directory: Directory.ExternalStorage, data: base64, recursive: true })
+      } else {
+        await Filesystem.writeFile({ path: destination, directory: Directory.ExternalStorage, data: activeFile.content || '', encoding: Encoding.UTF8, recursive: true })
+      }
+      const root = String(workspacePath || '').replace(/\\/g, '/').replace(/\/$/, '')
+      const normalizedDestination = destination.replace(/\\/g, '/')
+      const belongsToProject = Boolean(root && (normalizedDestination === root || normalizedDestination.startsWith(`${root}/`)))
+      const updatedFiles = filesRef.current.map(file => file.id === activeFile.id ? { ...file, path: destination, temporary: !belongsToProject, externalUri: '', origin: 'Saved from temporary workspace', dirty: false } : file)
+      filesRef.current = updatedFiles
+      setFiles(updatedFiles)
+      await clearRecoveryIfClean(updatedFiles)
+      setStatus(`Saved temporary file to ${destination}`)
+    } catch (error) { setStatus(`Save As failed: ${error.message || 'could not write file'}`) }
+  }
+  const moveItem = async (item, targetFolder) => {
+    if (!item || !targetFolder || item.temporary) return
+    const source = item.path.replace(/\\/g, '/').replace(/\/$/, '')
+    const target = targetFolder.replace(/\\/g, '/').replace(/\/$/, '')
+    const sourcePrefix = `${source}/`
+    if (target === source || target.startsWith(sourcePrefix) || getParentPath(source) === target) { setStatus('Choose a different destination folder'); return }
+    const newPath = `${target}/${item.name}`
+    if (filesRef.current.some(file => file.id !== item.id && file.path === newPath)) { setStatus(`A file or folder named ${item.name} already exists there`); return }
+    try {
+      await Filesystem.rename({ from: item.path, to: newPath, directory: Directory.ExternalStorage })
+      setFiles(previous => previous.map(file => file.id === item.id ? { ...file, path: newPath } : file.path.startsWith(sourcePrefix) ? { ...file, path: file.path.replace(source, newPath) } : file))
+      setSelectedFolder(target)
+      setExpandedFolders(previous => new Set([...previous, target]))
+      setStatus(`Moved ${item.name} to ${target}`)
+    } catch (error) { setStatus(`Move failed: ${error.message || 'unable to move item'}`) }
+  }
+  const askMoveItem = item => {
+    if (!workspacePath || !item) return
+    const folders = [workspacePath, ...files.filter(file => file.type === 'directory').map(file => file.path)]
+    const choices = folders.map((path, index) => `${index + 1}. ${path}`).join('\n')
+    const answer = window.prompt(`Move “${item.name}” into which folder? Enter its number:\n${choices}`)
+    const index = Number(answer) - 1
+    if (Number.isInteger(index) && folders[index]) moveItem(item, folders[index])
+  }
   const closeTab = (id, event) => {
     event?.stopPropagation()
     const remaining = openFiles.filter(fileId => fileId !== id)
@@ -922,11 +1237,10 @@ const HyeEditorCore = () => {
     const dirty = filesRef.current.filter(file => file.type === 'file' && file.dirty)
     if (!dirty.length) { setStatus('All files saved'); return }
     const externalDirty = dirty.filter(file => file.externalUri)
-    const workspaceDirty = dirty.filter(file => !file.externalUri)
-    if (workspaceDirty.length && !workspacePath) {
-      setStatus('Save the Android-opened file separately, or open a workspace before saving workspace files')
-      if (!externalDirty.length) return
-    }
+    const workspaceDirty = dirty.filter(file => !file.externalUri && !file.temporary)
+    const temporaryDirty = dirty.filter(file => file.temporary)
+    if (temporaryDirty.length) { setStatus('Use Save As for temporary workspace files so the original project is not changed'); if (!externalDirty.length && !workspaceDirty.length) return }
+    if (workspaceDirty.length && !workspacePath) { setStatus('Open a project before saving project files'); if (!externalDirty.length) return }
     try {
       for (const file of externalDirty) {
         await OpenFileBridge.saveFile({ uri: file.externalUri, content: file.content })
@@ -939,7 +1253,7 @@ const HyeEditorCore = () => {
       setFiles(previous => previous.map(file => savedIds.has(file.id) ? { ...file, dirty: false } : file))
       const savedCount = savedIds.size
       setStatus(`Saved ${savedCount} file${savedCount === 1 ? '' : 's'}`)
-      if (workspacePath) { safeStorage.set('hye_recovery', null); setRecoveryAvailable(false) }
+      if (!filesRef.current.some(file => file.dirty && !savedIds.has(file.id))) { try { await clearWorkspaceRecovery() } catch {} safeStorage.set('hye_recovery', null); recoverySnapshotRef.current = null; setRecoveryAvailable(false) }
     } catch (error) {
       addDebugEntry('error', `Save failed: ${error.message}`)
       setStatus(`Save failed: ${error.message}`)
@@ -951,9 +1265,14 @@ const HyeEditorCore = () => {
     setShowPermissionNotice(false)
   }
 
-  const recoverWorkspace = () => {
-    const snapshot = safeStorage.get('hye_recovery', null)
-    if (!snapshot?.files?.length) { setRecoveryAvailable(false); return }
+  const recoverWorkspace = async () => {
+    let snapshot = recoverySnapshotRef.current
+    if (!snapshot) {
+      try { snapshot = await readWorkspaceRecovery() } catch {}
+      if (!snapshot) snapshot = safeStorage.get('hye_recovery', null)
+    }
+    if (!snapshot?.files?.length) { setRecoveryAvailable(false); setStatus('No recovery snapshot is available'); return }
+    filesRef.current = snapshot.files
     setFiles(snapshot.files)
     setWorkspacePath(snapshot.workspacePath || '')
     setOpenFiles(snapshot.openFiles || [])
@@ -970,9 +1289,9 @@ const HyeEditorCore = () => {
     const markers = monacoRef.current?.editor?.getModelMarkers?.({}) || []
     markers.forEach((marker, index) => {
       const uri = marker.resource?.path || ''
-      const basename = decodeURIComponent(uri.split('/').pop() || '')
-      const file = files.find(item => item.type === 'file' && (item.name === basename || uri.includes(encodeURIComponent(item.name))))
-      problems.push({ id: `monaco-${index}-${marker.startLineNumber}`, severity: marker.severity === 8 ? 'error' : marker.severity === 4 ? 'warning' : 'info', message: marker.message, fileId: file?.id, fileName: file?.name || basename || 'Editor', line: marker.startLineNumber || 1, column: marker.startColumn || 1, source: marker.source || 'Monaco' })
+      const modelKey = decodeURIComponent(uri.split('/').pop() || '')
+      const file = files.find(item => item.type === 'file' && (String(item.id) === modelKey || item.path === modelKey))
+      problems.push({ id: `monaco-${index}-${marker.startLineNumber}-${file?.id || modelKey}`, severity: marker.severity === 8 ? 'error' : marker.severity === 4 ? 'warning' : 'info', message: marker.message, fileId: file?.id, fileName: file?.name || modelKey || 'Editor', filePath: file?.path || '', line: marker.startLineNumber || 1, column: marker.startColumn || 1, source: marker.source || 'Monaco', navigable: Boolean(file) })
     })
     files.filter(file => file.type === 'file').forEach(file => {
       const content = file.content || ''
@@ -980,21 +1299,50 @@ const HyeEditorCore = () => {
       if (['html','htm'].includes(ext)) {
         const openTags = (content.match(/<(?!\/|!|\?|area\b|base\b|br\b|col\b|embed\b|hr\b|img\b|input\b|link\b|meta\b|param\b|source\b|track\b|wbr\b)[a-z][^>]*?(?<!\/)>/gi) || []).length
         const closeTags = (content.match(/<\/\s*[a-z][^>]*>/gi) || []).length
-        if (openTags > closeTags + 1) problems.push({ id: `html-tags-${file.id}`, severity: 'warning', message: 'Some opening HTML tags may be missing closing tags.', fileId: file.id, fileName: file.name, line: 1, column: 1, source: 'HYE HTML check' })
+        if (openTags > closeTags + 1) problems.push({ id: `html-tags-${file.id}`, severity: 'warning', message: 'Some opening HTML tags may be missing closing tags.', fileId: file.id, fileName: file.name, filePath: file.path, line: 1, column: 1, source: 'HYE HTML check', navigable: true })
       }
       if (['css','scss','sass','less'].includes(ext)) {
         let depth = 0; let line = 1; let firstExtra = 0
         for (const ch of content) { if (ch === '{') depth++; if (ch === '}') { depth--; if (depth < 0 && !firstExtra) firstExtra = line } if (ch === '\n') line++ }
-        if (depth !== 0) problems.push({ id: `css-braces-${file.id}`, severity: 'error', message: depth > 0 ? `${depth} opening brace(s) missing closing brace.` : 'Extra closing braces.', fileId: file.id, fileName: file.name, line: firstExtra || line, column: 1, source: 'HYE CSS check' })
+        if (depth !== 0) problems.push({ id: `css-braces-${file.id}`, severity: 'error', message: depth > 0 ? `${depth} opening brace(s) missing closing brace.` : 'Extra closing braces.', fileId: file.id, fileName: file.name, filePath: file.path, line: firstExtra || line, column: 1, source: 'HYE CSS check', navigable: true })
       }
     })
-    debugEntries.filter(entry => ['error','exception','resource'].includes(entry.kind)).forEach(entry => problems.push({ id: `runtime-${entry.id}`, severity: entry.kind === 'resource' ? 'warning' : 'error', message: entry.message, fileName: entry.source ? entry.source.split('/').pop() : 'Preview / Runtime', line: entry.line || 1, column: entry.column || 1, source: entry.kind === 'resource' ? 'Resource loading' : 'Runtime' }))
+    debugEntries.filter(entry => ['error','exception','resource'].includes(entry.kind)).forEach(entry => {
+      const source = String(entry.source || '')
+      const normalizedSource = source.replace(/:\d+(?::\d+)?$/, '').replace(/[?#].*$/, '')
+      const sourceName = normalizedSource.split(/[\/]/).pop() || ''
+      const exactMatches = files.filter(file => file.type === 'file' && (file.path === normalizedSource || normalizedSource === `file:///hyecode/${encodeURIComponent(String(file.id))}`))
+      const uniqueNameMatches = sourceName ? files.filter(file => file.type === 'file' && file.name === sourceName) : []
+      const activeSourceFile = files.find(file => file.id === activeId && file.type === 'file')
+      const sourceFile = exactMatches.length === 1 ? exactMatches[0] : exactMatches.length === 0 && uniqueNameMatches.length === 1 ? uniqueNameMatches[0] : !normalizedSource ? activeSourceFile : null
+      problems.push({ id: `runtime-${entry.id}`, severity: entry.kind === 'resource' ? 'warning' : 'error', message: entry.message, fileId: sourceFile?.id, fileName: sourceFile?.name || sourceName || 'Preview / Runtime', filePath: sourceFile?.path || '', line: entry.line || 1, column: entry.column || 1, source: entry.kind === 'resource' ? 'Resource loading' : 'Runtime', navigable: Boolean(sourceFile) })
+    })
     const seen = new Set()
-    return problems.filter(problem => { const key = `${problem.fileName}:${problem.line}:${problem.message}`; if (seen.has(key)) return false; seen.add(key); return true })
+    return problems.filter(problem => { const key = `${problem.fileId || problem.filePath || problem.fileName}:${problem.line}:${problem.column}:${problem.message}`; if (seen.has(key)) return false; seen.add(key); return true })
   }
 
   const allProblems = buildProblems()
   const visibleProblems = allProblems.filter(problem => problemFilter === 'all' || problem.severity === problemFilter)
+  const navigateToProblem = problem => {
+    const target = files.find(file => file.id === problem.fileId)
+    if (!target) { setStatus(`Source file could not be resolved for this problem: ${problem.fileName || problem.source}`); return }
+    openTab(target.id)
+    setActiveOverlay(null)
+    setShowCodingKeyboard(false)
+    window.setTimeout(() => {
+      const model = editorRef.current?.getModel()
+      const line = Math.max(1, Number(problem.line) || 1)
+      const column = Math.max(1, Number(problem.column) || 1)
+      if (model && editorRef.current) {
+        const safeLine = Math.min(line, model.getLineCount())
+        const safeColumn = Math.min(column, model.getLineMaxColumn(safeLine))
+        editorRef.current.setPosition({ lineNumber: safeLine, column: safeColumn })
+        editorRef.current.revealPositionInCenter({ lineNumber: safeLine, column: safeColumn })
+        editorRef.current.focus()
+      }
+      setStatus(`${target.name} · line ${line}, column ${column}`)
+    }, 180)
+  }
 
   const projectSearchResults = (() => {
     const query = globalCaseSensitive ? globalSearch : globalSearch.toLowerCase()
@@ -1127,12 +1475,69 @@ const HyeEditorCore = () => {
     else if (command.id === 'ai') { setBotTab('home'); setActiveOverlay('bot') }
   }
 
+  const saveSharedSelectionInto = async (folderPath, createProject = false) => {
+    const content = pendingSharedTextRef.current
+    if (typeof content !== 'string') { setStatus('No shared text is waiting to be saved'); setActiveOverlay(null); return }
+    const targetFolder = String(folderPath || '').trim().replace(/\/$/, '')
+    if (!targetFolder) { setStatus('Choose a destination folder'); return }
+    const suggestedName = pendingSharedNameRef.current || 'shared-selection.txt'
+    const fileName = window.prompt('Name the new file:', suggestedName)?.trim()
+    if (!fileName || fileName.includes('/') || fileName.includes('\\')) return
+    try {
+      if (createProject) await Filesystem.mkdir({ path: targetFolder, directory: Directory.ExternalStorage, recursive: true })
+      const destination = `${targetFolder}/${fileName}`
+      await Filesystem.writeFile({ path: destination, directory: Directory.ExternalStorage, data: content, encoding: Encoding.UTF8, recursive: true })
+      if (!createProject && workspacePath && (targetFolder === workspacePath || targetFolder.startsWith(`${workspacePath.replace(/\/$/, '')}/`))) {
+        const item = { id: uid(), name: fileName, path: destination, type: 'file', content, dirty: false, binary: false, unreadable: false, mediaKind: mediaKindForFile(fileName), mimeType: mimeForFile(fileName) }
+        const updatedFiles = [...filesRef.current.filter(file => file.path !== destination), item]
+        filesRef.current = updatedFiles
+        setFiles(updatedFiles)
+        setOpenFiles(previous => previous.includes(item.id) ? previous : [...previous, item.id])
+        setActiveId(item.id)
+        await clearRecoveryIfClean(updatedFiles)
+      } else {
+        await loadWorkspace(targetFolder)
+        window.setTimeout(() => {
+          const newFile = filesRef.current.find(file => file.path === destination)
+          if (newFile) { setActiveId(newFile.id); setOpenFiles(previous => previous.includes(newFile.id) ? previous : [...previous, newFile.id]) }
+        }, 220)
+      }
+      pendingSharedTextRef.current = ''
+      setActiveOverlay(null)
+      setStatus(`Shared selection saved to ${destination} · ${content.length.toLocaleString()} characters`)
+    } catch (error) { setStatus(`Could not save shared selection: ${error.message || 'write failed'}`) }
+  }
+  const promptShareDestination = async (createProject = false) => {
+    const folder = window.prompt(createProject ? 'Enter the new project folder path:' : 'Enter the destination folder path:', createProject ? '/storage/emulated/0/HyecodeProjects/NewProject' : workspacePath || '/storage/emulated/0/Download')
+    if (folder?.trim()) await saveSharedSelectionInto(folder.trim(), createProject)
+  }
+  const saveSharedSelectionToFile = async (file, mode = 'append') => {
+    const content = pendingSharedTextRef.current
+    if (!file || file.binary || file.unreadable || typeof content !== 'string') return
+    if (mode === 'replace' && !window.confirm(`Replace all contents of ${file.name} with the selected text?`)) return
+    const separator = mode === 'append' && file.content && !file.content.endsWith('\n') && !content.startsWith('\n') ? '\n' : ''
+    const nextContent = mode === 'replace' ? content : `${file.content || ''}${separator}${content}`
+    try {
+      await Filesystem.writeFile({ path: file.path, directory: Directory.ExternalStorage, data: nextContent, encoding: Encoding.UTF8, recursive: true })
+      const updated = { ...file, content: nextContent, dirty: false }
+      const updatedFiles = filesRef.current.map(item => item.id === file.id ? updated : item)
+      filesRef.current = updatedFiles
+      setFiles(updatedFiles)
+      await clearRecoveryIfClean(updatedFiles)
+      setOpenFiles(previous => previous.includes(file.id) ? previous : [...previous, file.id])
+      setActiveId(file.id)
+      pendingSharedTextRef.current = ''
+      setActiveOverlay(null)
+      setStatus(`Selected text ${mode === 'replace' ? 'replaced' : 'appended'} in ${file.path} · ${content.length.toLocaleString()} characters`)
+    } catch (error) { setStatus(`Could not write to ${file.name}: ${error.message || 'write failed'}`) }
+  }
   const getParentPath = (path) => path?.replace(/\\/g, '/').replace(/\/$/, '').split('/').slice(0, -1).join('/') || workspacePath
   const createItem = async () => {
     const name = newItemName.trim().replace(/^\/+/, '')
     if (!name || !workspacePath) { setStatus('Open a project and enter a name first'); return }
     const parent = selectedFolder || workspacePath
     const path = `${parent.replace(/\/$/, '')}/${name}`
+    if (filesRef.current.some(file => file.path === path)) { setStatus(`${name} already exists in this folder`); return }
     const isFolder = newItemType === 'folder'
     try {
       if (isFolder) await Filesystem.mkdir({ path, directory: Directory.ExternalStorage, recursive: true })
@@ -1155,9 +1560,21 @@ const HyeEditorCore = () => {
       const additions = []
       for (const pickedFile of picked) {
         try {
-          const content = await pickedFile.text(); const path = `${target.replace(/\/$/, '')}/${pickedFile.name}`
-          await Filesystem.writeFile({ path, directory: Directory.ExternalStorage, data: content, encoding: Encoding.UTF8, recursive: true })
-          additions.push({ id: uid(), name: pickedFile.name, path, type: 'file', content, dirty: false })
+          const kind = mediaKindForFile(pickedFile.name)
+          const path = `${target.replace(/\/$/, '')}/${pickedFile.name}`
+          if (['image','audio','video','pdf','archive'].includes(kind)) {
+            const bytes = new Uint8Array(await pickedFile.arrayBuffer())
+            let binary = ''
+            const chunkSize = 0x8000
+            for (let offset = 0; offset < bytes.length; offset += chunkSize) binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + chunkSize, bytes.length)))
+            const base64 = btoa(binary)
+            await Filesystem.writeFile({ path, directory: Directory.ExternalStorage, data: base64, recursive: true })
+            additions.push({ id: uid(), name: pickedFile.name, path, type: 'file', content: '', dirty: false, binary: true, mediaKind: kind, mimeType: pickedFile.type || mimeForFile(pickedFile.name), mediaDataUrl: `data:${pickedFile.type || mimeForFile(pickedFile.name)};base64,${base64}` })
+          } else {
+            const content = await pickedFile.text()
+            await Filesystem.writeFile({ path, directory: Directory.ExternalStorage, data: content, encoding: Encoding.UTF8, recursive: true })
+            additions.push({ id: uid(), name: pickedFile.name, path, type: 'file', content, dirty: false, binary: false, mediaKind: kind, mimeType: pickedFile.type || mimeForFile(pickedFile.name) })
+          }
         } catch (error) { addDebugEntry('error', `Could not import ${pickedFile.name}: ${error.message}`) }
       }
       if (additions.length) { setFiles(previous => [...previous.filter(f => !additions.some(a => a.path === f.path)), ...additions]); setStatus(`Imported ${additions.length} files`) }
@@ -1165,6 +1582,7 @@ const HyeEditorCore = () => {
     }
     input.click()
   }
+
   const deleteItem = async (item) => {
     if (!item) return
     if (!window.confirm(`Delete ${item.type === 'directory' ? 'folder and contents' : 'file'} “${item.name}”?`)) return
@@ -1185,11 +1603,12 @@ const HyeEditorCore = () => {
     const nextName = window.prompt(`Rename ${item.name}`, item.name)?.trim()
     if (!nextName || nextName === item.name || nextName.includes('/')) return
     const nextPath = `${item.path.slice(0, item.path.lastIndexOf('/') + 1)}${nextName}`
+    if (filesRef.current.some(file => file.id !== item.id && file.path === nextPath)) { setStatus(`${nextName} already exists in this folder`); return }
     try {
       await Filesystem.rename({ from: item.path, to: nextPath, directory: Directory.ExternalStorage })
       const oldPrefix = `${item.path.replace(/\\/g, '/').replace(/\/$/, '')}/`; const nextPrefix = `${nextPath.replace(/\\/g, '/').replace(/\/$/, '')}/`
       setFiles(previous => previous.map(file => file.id === item.id ? { ...file, name: nextName, path: nextPath } : file.path.startsWith(oldPrefix) ? { ...file, path: file.path.replace(item.path, nextPath) } : file))
-      if (selectedFolder === item.path) setSelectedFolder(nextPath)
+      if (selectedFolder === item.path || selectedFolder.startsWith(oldPrefix)) setSelectedFolder(selectedFolder.replace(item.path, nextPath))
       setStatus(`Renamed to ${nextName}`)
     } catch (error) { addDebugEntry('error', `Rename failed: ${error.message}`); setStatus(`Rename failed: ${error.message}`) }
   }
@@ -1197,6 +1616,7 @@ const HyeEditorCore = () => {
   // FIXED: renderFileTree uses strict path matching
   const renderFileTree = () => {
     if (!files.length) return <div style={{ padding: 16, color: '#8b949e', fontSize: 12, lineHeight: 1.6 }}>No files or folders were discovered. Check the project path and Hyecode storage permissions, then reopen the workspace.</div>
+    if (!workspacePath) return <div style={{padding:'6px 0'}}><div className="tree-group-label">TEMPORARY WORKSPACE</div>{files.filter(file => file.temporary).map(file => <div key={file.id} className={`tree-item ${activeId === file.id ? 'active' : ''}`} onClick={() => openWorkspaceFile(file)} style={{display:'flex',alignItems:'center',gap:8,padding:'9px 12px',cursor:'pointer'}}><ExternalLink size={12} color="#79b8ff"/><FileTypeIcon name={file.name} mimeType={file.mimeType}/><span style={{fontSize:12}}>{file.name}</span><span style={{marginLeft:'auto',fontSize:9,color:'#8b949e'}}>TEMP</span></div>)}</div>
     
     const normalized = (path) => (path || '').replace(/\\/g, '/').replace(/\/$/, '')
     const root = normalized(workspacePath)
@@ -1231,20 +1651,21 @@ const HyeEditorCore = () => {
 
     const flatList = []
     
-    const appendItem = (item, depth) => {
-      flatList.push({ item, depth })
+    const appendItem = (item, depth, ancestorLast = []) => {
+      flatList.push({ item, depth, ancestorLast })
       if (item.type === 'directory' && (query || expandedFolders.has(normalized(item.path)))) {
         const children = items.filter(child => getParent(child) === normalized(item.path))
         children.sort((a,b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'directory' ? -1 : 1))
-        children.forEach(child => appendItem(child, depth + 1))
+        children.forEach((child, index) => appendItem(child, depth + 1, [...ancestorLast, index === children.length - 1]))
       }
     }
     
-    roots.forEach(item => appendItem(item, 0))
-    if (!flatList.length) return <div style={{ padding: 16, color: '#8b949e', fontSize: 12 }}>No matching files or folders.</div>
+    roots.forEach((item, index) => appendItem(item, 0, [index === roots.length - 1]))
+    if (!flatList.length && !files.some(file => file.temporary)) return <div style={{ padding: 16, color: '#8b949e', fontSize: 12 }}>No matching files or folders.</div>
 
-    return flatList.map(({ item, depth }) => (
-      <div key={item.id} className={`tree-item ${activeId === item.id ? 'active' : ''}`} style={{ display: 'flex', alignItems: 'center', gap: 5, paddingLeft: 8 + depth * 13, minHeight: 34 }}>
+    return (<>{files.some(file => file.temporary) && <div className="tree-temporary-group"><div className="tree-group-label">TEMPORARY WORKSPACE</div>{files.filter(file => file.temporary).map(file => <div key={file.id} className={`tree-item ${activeId === file.id ? 'active' : ''}`} onClick={() => openWorkspaceFile(file)} style={{display:'flex',alignItems:'center',gap:8,padding:'7px 12px',cursor:'pointer'}}><ExternalLink size={12} color="#79b8ff"/><FileTypeIcon name={file.name} mimeType={file.mimeType}/><span style={{fontSize:12,overflow:'hidden',textOverflow:'ellipsis'}}>{file.name}</span></div>)}</div>}{flatList.map(({ item, depth, ancestorLast }) => (
+      <div key={item.id} data-tree-item-id={item.id} data-tree-directory={item.type === 'directory' ? 'true' : 'false'} data-tree-path={item.path} draggable={!item.temporary} onDragStart={event => { event.dataTransfer.setData('text/hyecode-file-id', item.id); event.dataTransfer.effectAllowed = 'move' }} onDragOver={event => { if (item.type === 'directory') { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setDropTargetId(item.id) } }} onDragLeave={() => setDropTargetId(null)} onDrop={event => { event.preventDefault(); event.stopPropagation(); setDropTargetId(null); const sourceId = event.dataTransfer.getData('text/hyecode-file-id'); const source = files.find(file => file.id === sourceId); if (source && item.type === 'directory') moveItem(source, item.path) }} onTouchStart={event => { if (event.target.closest('button') || item.temporary) return; const touch = event.touches[0]; if (!touch) return; touchDragStartRef.current = { x: touch.clientX, y: touch.clientY }; clearTimeout(touchDragTimerRef.current); touchDragTimerRef.current = window.setTimeout(() => { touchDragRef.current = item; setDropTargetId(item.id); setStatus(`Moving ${item.name} · drop it onto a folder`); }, 480) }} onTouchMove={event => { const touch = event.touches[0]; if (!touch) return; if (!touchDragRef.current) { const start = touchDragStartRef.current; if (start && (Math.abs(touch.clientX - start.x) > 12 || Math.abs(touch.clientY - start.y) > 12)) { clearTimeout(touchDragTimerRef.current); touchDragStartRef.current = null } return } event.preventDefault(); const target = document.elementFromPoint(touch.clientX, touch.clientY)?.closest('[data-tree-directory="true"]'); setDropTargetId(target?.dataset.treeItemId || null) }} onTouchEnd={event => { clearTimeout(touchDragTimerRef.current); touchDragStartRef.current = null; if (!touchDragRef.current) return; const touch = event.changedTouches[0]; const target = touch ? document.elementFromPoint(touch.clientX, touch.clientY)?.closest('[data-tree-directory="true"]') : null; const source = touchDragRef.current; touchDragRef.current = null; setDropTargetId(null); suppressTreeClickRef.current = true; window.setTimeout(() => { suppressTreeClickRef.current = false }, 350); if (target?.dataset.treePath && source.id !== target.dataset.treeItemId) moveItem(source, target.dataset.treePath); else setStatus('Move cancelled · drop onto a destination folder') }} onTouchCancel={() => { clearTimeout(touchDragTimerRef.current); touchDragStartRef.current = null; touchDragRef.current = null; setDropTargetId(null) }} className={`tree-item tree-node ${activeId === item.id ? 'active' : ''} ${dropTargetId === item.id ? 'drop-target' : ''}`} style={{ display: 'flex', alignItems: 'center', gap: 5, paddingLeft: 7, minHeight: 34 }}>
+        <span className="tree-guides">{Array.from({length: depth}, (_, index) => <i key={index} className={ancestorLast[index] ? 'guide-last' : ''} />)}</span>
         {item.type === 'directory' ? (
           <button type="button" aria-label={expandedFolders.has(normalized(item.path)) ? `Collapse ${item.name}` : `Expand ${item.name}`} title="Expand/collapse" className="tree-toggle" style={{ padding: 2, border: 0, background: 'transparent', color: '#ccc' }} onClick={() => { setSelectedFolder(item.path); setExpandedFolders(prev => { const next = new Set(prev); const k = normalized(item.path); next.has(k) ? next.delete(k) : next.add(k); return next; }) }}>
             {expandedFolders.has(normalized(item.path)) ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
@@ -1252,26 +1673,26 @@ const HyeEditorCore = () => {
         ) : <span style={{ width: 17, flexShrink: 0 }} />}
         
         <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 6, overflow: 'hidden', cursor: 'pointer' }} onClick={() => { 
+          if (suppressTreeClickRef.current) return
           if (item.type === 'directory') { 
             setSelectedFolder(item.path); 
             setExpandedFolders(prev => new Set([...prev, normalized(item.path)])); 
           } else { 
-            if (item.binary || item.unreadable) { setStatus(item.binary ? `${item.name} is a binary file and cannot be edited as text.` : `Cannot read ${item.name}. Check storage permissions.`); return }
-            openTab(item.id); 
-            setSelectedFolder(getParentPath(item.path)); 
-            setActiveOverlay(null); 
+            if (item.unreadable) { setStatus(`Cannot read ${item.name}. Check storage permissions.`); return }
+            openWorkspaceFile(item); 
           } 
         }}>
-          {item.type === 'directory' ? <FolderOpen size={14} /> : <FileCode size={14} />}
+          {item.type === 'directory' ? (expandedFolders.has(normalized(item.path)) ? <FolderOpen size={14} color="#d6a64b" /> : <FolderClosed size={14} color="#d6a64b" />) : <FileTypeIcon name={item.name} mimeType={item.mimeType} size={14} />}
           <span style={{ whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden', fontSize: 12 }}>{item.name}{item.dirty ? ' •' : ''}</span>
         </div>
         <div className="tree-actions" style={{ display: 'flex', gap: 3, flexShrink: 0 }}>
-          {item.type === 'directory' && <button type="button" className="tree-action tree-action-create" aria-label={`Create inside ${item.name}`} title="Create inside" onClick={() => { setSelectedFolder(item.path); setNewItemType('file'); setNewItemName(''); setActiveOverlay('newItem') }}><Plus size={13} /></button>}
+          {item.type === 'directory' && <><button type="button" className="tree-action tree-action-create" aria-label={`New file inside ${item.name}`} title="New file" onClick={() => { setSelectedFolder(item.path); setNewItemType('file'); setNewItemName(''); setActiveOverlay('newItem') }}><Plus size={13} /></button><button type="button" className="tree-action tree-action-create" aria-label={`New folder inside ${item.name}`} title="New folder" onClick={() => { setSelectedFolder(item.path); setNewItemType('folder'); setNewItemName(''); setActiveOverlay('newItem') }}><FolderPlus size={13} /></button></>}
+          <button type="button" className="tree-action" aria-label={`Move ${item.name}`} title="Move to folder" onClick={() => askMoveItem(item)}><Move size={13} /></button>
           <button type="button" className="tree-action tree-action-rename" aria-label={`Rename ${item.name}`} title="Rename" onClick={() => renameItem(item)}><Edit3 size={13} /></button>
           <button type="button" className="tree-action tree-action-delete" aria-label={`Delete ${item.name}`} title="Delete" onClick={() => deleteItem(item)}><Trash2 size={13} /></button>
         </div>
       </div>
-    ))
+    ))}</>)
     }
 
   const selectLocalItem = (type, item) => {
@@ -1295,7 +1716,7 @@ const HyeEditorCore = () => {
   const activeFile = files.find(file => file.id === activeId)
   const treeFiles = files.filter(file => file.type === 'file')
 
-  if (!workspacePath) {
+  if (!workspacePath && !files.some(file => file.temporary)) {
     return (
       <div className="app-container">
         <div className="empty-state">
@@ -1313,14 +1734,14 @@ const HyeEditorCore = () => {
         {activeOverlay === 'project' && <div className="overlay center-modal" onClick={() => setActiveOverlay(null)}><div className="modal-content" onClick={event => event.stopPropagation()}><div className="modal-header"><h3>Open Project</h3><X size={18} onClick={() => setActiveOverlay(null)} /></div><div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}><input value={projectInput} onChange={event => setProjectInput(event.target.value)} placeholder="Project folder path" /><button className="btn-main" onClick={() => loadWorkspace(projectInput)}>Open Path</button><div className="project-open-actions"><button className="pill" onClick={pickProjectFolder}><FolderOpen size={14}/> Open Folder</button><button className="pill" onClick={() => setActiveOverlay('github')}><GitHubMark size={14}/> Git / GitHub</button></div>{projectHistory.map(path => <button className="pill" key={path} onClick={() => { setProjectInput(path); loadWorkspace(path) }}><Clock size={13} /> {path}</button>)}</div></div></div>}
         {activeOverlay === 'console' && <DebugConsolePanel entries={filteredEntries} allEntries={debugEntries} counts={counts} filter={consoleFilter} setFilter={setConsoleFilter} search={consoleSearch} setSearch={setConsoleSearch} input={consoleInput} setInput={setConsoleInput} onSubmit={sendConsoleCommand} onClear={clearConsole} busy={consoleBusy} preserve={preserveConsole} setPreserve={setPreserveConsole} tab={debugTab} setTab={setDebugTab} expanded={expandedEntryIds} setExpanded={setExpandedEntryIds} onClose={() => setActiveOverlay(null)} running={previewRunning} />}
         {showPermissionNotice && <div className="overlay center-modal" style={{ zIndex: 5000, background: 'rgba(0,0,0,.82)' }}><div className="modal-content" style={{ width: 'min(92vw, 460px)', border: '1px solid #3a3d43' }}><div className="modal-header"><h3>Allow storage access</h3><span style={{ color: '#8b949e', fontSize: 10 }}>FIRST-TIME SETUP</span></div><div style={{ padding: 18, color: '#c4c8ce', fontSize: 12, lineHeight: 1.7 }}><div style={{ display: 'flex', justifyContent: 'center', marginBottom: 14, color: '#8cc8ff' }}><FolderOpen size={34}/></div><p style={{ marginTop: 0 }}>Hyecode needs Android file-management access to open, create, edit, rename and save project files in shared storage.</p><p style={{ color: '#8b949e' }}>On Android 11 and newer, allow <strong>All files access</strong> in the system prompt. If you skipped it, open Settings → Apps → Hyecode → Special app access → All files access and enable it. Android may label storage permissions differently on older versions.</p><p style={{ color: '#e3b341', fontSize: 11 }}>Android controls this permission. Project operations may fail until access is enabled.</p><button className="btn-main" style={{ width: '100%', justifyContent: 'center', marginTop: 8 }} onClick={closePermissionNotice}>Continue</button></div></div></div>}
-        {!showPermissionNotice && recoveryAvailable && <div className="overlay center-modal" style={{ zIndex: 4900 }}><div className="modal-content" style={{ width: 'min(92vw, 460px)' }}><div className="modal-header"><h3>Recover unsaved work?</h3><X size={18} onClick={() => { setRecoveryAvailable(false); safeStorage.set('hye_recovery', null) }}/></div><div style={{ padding: 16, color: '#aaa', fontSize: 12, lineHeight: 1.6 }}>A local recovery snapshot with unsaved edits was found on this device. Restore it into the editor, review the files, and save them when ready.</div><div style={{ padding: 16, display: 'flex', gap: 8 }}><button className="btn-main" onClick={recoverWorkspace}>Recover session</button><button className="pill" onClick={() => { setRecoveryAvailable(false); safeStorage.set('hye_recovery', null) }}>Discard snapshot</button></div></div></div>}
+        {!showPermissionNotice && recoveryAvailable && <div className="overlay center-modal" style={{ zIndex: 4900 }}><div className="modal-content" style={{ width: 'min(92vw, 460px)' }}><div className="modal-header"><h3>Recover unsaved work?</h3><X size={18} onClick={() => { setRecoveryAvailable(false); recoverySnapshotRef.current = null; safeStorage.set('hye_recovery', null); clearWorkspaceRecovery().catch(() => {}) }}/></div><div style={{ padding: 16, color: '#aaa', fontSize: 12, lineHeight: 1.6 }}>A local recovery snapshot with unsaved edits was found on this device. Restore it into the editor, review the files, and save them when ready.</div><div style={{ padding: 16, display: 'flex', gap: 8 }}><button className="btn-main" onClick={recoverWorkspace}>Recover session</button><button className="pill" onClick={() => { setRecoveryAvailable(false); recoverySnapshotRef.current = null; safeStorage.set('hye_recovery', null); clearWorkspaceRecovery().catch(() => {}) }}>Discard snapshot</button></div></div></div>}
         {showBrandSplash && <BrandSplash />}
       </div>
     )
   }
 
   return (
-    <div className="app-container hye-editor-shell">
+    <div className="app-container hye-editor-shell" onCopyCapture={handleEditorCopyEvent} onCutCapture={handleEditorCutEvent} onPasteCapture={handleEditorPasteEvent}>
       <style>{`
         .hye-editor-shell{height:100dvh;min-height:0;display:flex;flex-direction:column;position:relative;overflow:hidden;box-sizing:border-box}
         .hye-editor-shell>.header{flex:0 0 auto}
@@ -1352,6 +1773,11 @@ const HyeEditorCore = () => {
 
       <div className="action-bar">
         <div className={`pill ${showMinimap ? 'active' : ''}`} onClick={() => setShowMinimap(!showMinimap)}><Menu size={14} /> Minimap</div>
+        <button className={`pill ${showCodingKeyboard ? 'active' : ''}`} onClick={() => { setShowCodingKeyboard(value => !value); setKeyboardMode('abc'); setActiveOverlay(null) }} title="Toggle Hyecode coding keyboard"><Keyboard size={14} /> Keyboard</button>
+        <button className="pill" onClick={() => { refreshClipboard(); setActiveOverlay('clipboard') }} title="Hyecode Clipboard"><ClipboardList size={14} /> Clipboard</button>
+        {activeFile?.temporary && <span className="pill" title={activeFile.origin || 'Temporary file'}><ExternalLink size={13}/> Temporary workspace</span>}
+        {activeFile?.temporary && <button className="pill" onClick={saveTemporaryAs} title="Save temporary file to a project or storage path"><Save size={14} /> Save As</button>}
+        {activeFile?.name.toLowerCase().endsWith('.svg') && <button className={`pill ${svgPreview ? 'active' : ''}`} onClick={() => setSvgPreview(value => !value)}><Eye size={14} /> {svgPreview ? 'SVG Source' : 'SVG Preview'}</button>}
         <div className={`pill ${wordWrap ? 'active' : ''}`} role="button" tabIndex={0} aria-pressed={wordWrap} onClick={() => setWordWrap(value => !value)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setWordWrap(value => !value) } }} title="Toggle wrapping of long code lines">Word Wrap: {wordWrap ? 'On' : 'Off'}</div>
         <div className="pill" onClick={saveDirtyFiles} title="Save files · Ctrl/Cmd+S"><Save size={14} /> Save</div>
         <div className="pill" onClick={() => editorRef.current?.trigger('hye', 'editor.action.marker.next', null)} title="Next problem"><ArrowDown size={14} /></div>
@@ -1368,11 +1794,45 @@ const HyeEditorCore = () => {
         {previewErrors.length > 0 && <div className="pill danger" onClick={() => setActiveOverlay('error')}><AlertCircle size={14} /> {previewErrors.length} Errors</div>}
       </div>
 
-      <div className="recent-bar"><div className="recent-scroll">{openFiles.map(id => { const file = files.find(item => item.id === id); if (!file) return null; return <div key={id} className={`recent-pill ${activeId === id ? 'active' : ''}`} onClick={() => openTab(id)}>{file.name}{file.dirty ? ' •' : ''}<X size={12} onClick={event => closeTab(id, event)} /></div> })}</div><div className="dots-menu" onClick={() => setActiveOverlay('tabs')}><MoreVertical size={16} /></div></div>
+      <div className="recent-bar"><div className="recent-scroll">{openFiles.map(id => { const file = files.find(item => item.id === id); if (!file) return null; return <div key={id} className={`recent-pill ${activeId === id ? 'active' : ''}`} onClick={() => openTab(id)}>{file.temporary ? '↗ ' : ''}{file.name}{file.dirty ? ' •' : ''}<X size={12} onClick={event => closeTab(id, event)} /></div> })}</div><div className="dots-menu" onClick={() => setActiveOverlay('tabs')}><MoreVertical size={16} /></div></div>
 
-      <div className="editor-wrapper">{activeFile ? <Editor path={`file:///hyecode/${encodeURIComponent(String(activeFile.id || activeFile.path || activeFile.name))}`} language={languageForFile(activeFile.name)} value={activeFile.content} onChange={handleEditorChange} onMount={handleEditorMount} theme="pure-black" options={{ minimap: { enabled: showMinimap }, fontSize: 12, lineHeight: 1.4, wordWrap: wordWrap ? 'on' : 'off', scrollBeyondLastLine: false, automaticLayout: true, padding: { top: 10 }, readOnly: false, quickSuggestions: { other: true, comments: false, strings: true }, suggestOnTriggerCharacters: true, tabCompletion: 'on', parameterHints: { enabled: true }, bracketPairColorization: { enabled: true }, guides: { bracketPairs: true, indentation: true }, folding: true, formatOnPaste: true, scrollbar: { horizontal: 'auto', vertical: 'auto', alwaysConsumeMouseWheel: false } }} /> : <div className="empty-state"><p>Select a file to start coding</p></div>}</div>
+      <div className={`editor-wrapper ${showCodingKeyboard ? 'keyboard-open' : ''}`}>
+        {activeFile ? (['image','audio','video','pdf','archive'].includes(activeFile.mediaKind || mediaKindForFile(activeFile.name)) ? (
+          <div className="media-workspace">
+            <div className="media-workspace-head"><span><FileTypeIcon name={activeFile.name} size={16}/> {activeFile.name}</span><small>{activeFile.temporary ? 'TEMPORARY WORKSPACE' : 'PROJECT FILE'} · {activeFile.mimeType || mimeForFile(activeFile.name)}</small></div>
+            {activeFile.mediaKind === 'archive' && <div className="media-unavailable">Archive browsing is not part of this update. The archive is recognized and kept as a binary file.</div>}
+            {!activeFile.mediaDataUrl && activeFile.mediaKind !== 'archive' && <div className="media-unavailable">Media preview is not loaded. Reopen this file from the explorer to load it.</div>}
+            {activeFile.mediaDataUrl && (activeFile.mediaKind === 'image' || mediaKindForFile(activeFile.name) === 'image') && <div className="media-image-stage"><img src={activeFile.mediaDataUrl} alt={activeFile.name}/></div>}
+            {activeFile.mediaDataUrl && (activeFile.mediaKind === 'audio' || mediaKindForFile(activeFile.name) === 'audio') && <div className="media-player-card"><Music2 size={42}/><strong>{activeFile.name}</strong><audio controls preload="metadata" src={activeFile.mediaDataUrl}/></div>}
+            {activeFile.mediaDataUrl && (activeFile.mediaKind === 'video' || mediaKindForFile(activeFile.name) === 'video') && <div className="media-video-stage"><video controls playsInline src={activeFile.mediaDataUrl}/></div>}
+            {activeFile.mediaDataUrl && (activeFile.mediaKind === 'pdf' || mediaKindForFile(activeFile.name) === 'pdf') && <iframe className="media-pdf-stage" title={activeFile.name} src={activeFile.mediaDataUrl}/>}
+          </div>
+        ) : activeFile.name.toLowerCase().endsWith('.svg') && svgPreview ? (
+          <div className="svg-preview-workspace"><div className="media-workspace-head"><span><FileImage size={16}/> {activeFile.name}</span><small>SVG LIVE PREVIEW</small></div><div className="svg-preview-stage"><img alt={activeFile.name} src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(activeFile.content || '')}`}/></div></div>
+        ) : <Editor path={`file:///hyecode/${encodeURIComponent(String(activeFile.id || activeFile.path || activeFile.name))}`} language={languageForFile(activeFile.name)} value={activeFile.content} onChange={handleEditorChange} onMount={handleEditorMount} theme="pure-black" options={{ minimap: { enabled: showMinimap }, fontSize: 12, lineHeight: 1.4, wordWrap: wordWrap ? 'on' : 'off', scrollBeyondLastLine: false, automaticLayout: true, padding: { top: 8, left: 0, right: 2 }, readOnly: showCodingKeyboard, lineNumbersMinChars: 2, lineDecorationsWidth: 2, glyphMargin: false, quickSuggestions: { other: true, comments: false, strings: true }, suggestOnTriggerCharacters: true, tabCompletion: 'on', parameterHints: { enabled: true }, bracketPairColorization: { enabled: true }, guides: { bracketPairs: true, indentation: true }, folding: true, formatOnPaste: true, scrollbar: { horizontal: 'auto', vertical: 'auto', alwaysConsumeMouseWheel: false } }} />
+        ) : <div className="empty-state"><p>Select a file to start coding</p><button className="pill" onClick={() => setActiveOverlay('tree')}><FolderTree size={14}/> Open Explorer</button></div>}
+      </div>
+      {showCodingKeyboard && activeFile && !['image','audio','video','pdf','archive'].includes(activeFile.mediaKind || mediaKindForFile(activeFile.name)) && <div className="coding-keyboard">
+        <div className="coding-keyboard-tools">
+          <button title="Undo" onClick={() => editorRef.current?.trigger('keyboard','undo',null)}><Undo2 size={16}/></button><button title="Redo" onClick={() => editorRef.current?.trigger('keyboard','redo',null)}><Redo2 size={16}/></button>
+          <button title="Copy selection to Hyecode Clipboard" onClick={() => copyCurrentSelection(false)}><Copy size={16}/></button><button title="Cut selection to Hyecode Clipboard" onClick={() => copyCurrentSelection(true)}><ScissorsFallback/></button><button title="Paste from Hyecode Clipboard" onClick={() => pasteInternalClipboard()}><ClipboardList size={16}/></button>
+          <button title="Move cursor left" onClick={() => editorRef.current?.trigger('keyboard','cursorLeft',null)}>←</button><button title="Move cursor up" onClick={() => editorRef.current?.trigger('keyboard','cursorUp',null)}>↑</button><button title="Move cursor down" onClick={() => editorRef.current?.trigger('keyboard','cursorDown',null)}>↓</button><button title="Move cursor right" onClick={() => editorRef.current?.trigger('keyboard','cursorRight',null)}>→</button><button title="Select all" onClick={() => editorRef.current?.trigger('keyboard','editor.action.selectAll',null)}>All</button><button title="Indent" onClick={() => editorRef.current?.trigger('keyboard','editor.action.indentLines',null)}>Tab</button><button title="Outdent" onClick={() => editorRef.current?.trigger('keyboard','editor.action.outdentLines',null)}>⇤</button>
+          <button className="keyboard-collapse-pill" onClick={() => setShowCodingKeyboard(false)}><ChevronDown size={14}/> Close keyboard</button>
+        </div>
+        <div className="coding-suggestions"><span className="suggestion-label">{languageForFile(activeFile.name).toUpperCase()}</span>{getKeyboardSuggestions(activeFile, editorRef.current).map((suggestion, index) => <button key={`${suggestion}-${index}`} onClick={() => insertKeyboardSuggestion(suggestion)}>{suggestion}</button>)}</div>
+        <div className="coding-symbol-strip">{(keyboardMode === 'abc' ? ['{ }','( )','[ ]','< >',';','=','=>','==','&&','||','!','?',' :','"',"'",'_','+','-','*','/','%','//','/* */','@','#','$','\\','|','~'] : keyboardMode === 'numbers' ? ['1','2','3','4','5','6','7','8','9','0','@','#','$','%','&','-','/','(',')',':',';','!','?','"',"'",'\\'] : ['~','`','|','•','√','π','÷','×','¢','£','€','¥','^','°','=','{','}','[',']','\\','<','>']).map((symbol,index) => <button key={`${symbol}-${index}`} onClick={() => insertEditorText(symbol === '{ }' ? '{' : symbol === '( )' ? '(' : symbol === '[ ]' ? '[' : symbol === '< >' ? '<' : symbol === '/* */' ? '/**/' : symbol, ['{ }','( )','[ ]','< >'].includes(symbol))}>{symbol}</button>)}</div>
+        {keyboardMode === 'abc' ? <>
+          {['QWERTYUIOP','ASDFGHJKL','⇧ZXCVBNM⌫'].map((row,index) => <div className={`coding-key-row row-${index+1}`} key={row}>{Array.from(row).map(char => <button key={char} className={`coding-letter-key ${char === '⇧' || char === '⌫' ? 'special' : ''}`} onClick={() => { if (longPressRef.current === char) { longPressRef.current = null; return } if (char === '⇧') { setKeyboardShift(value => !value); return } if (char === '⌫') { editorRef.current?.trigger('keyboard','deleteLeft',null); return } insertEditorText(keyboardShift ? char : char.toLowerCase()) }} onContextMenu={event => { event.preventDefault(); const numbers = {Q:'1',W:'2',E:'3',R:'4',T:'5',Y:'6',U:'7',I:'8',O:'9',P:'0',A:'@',S:'#',D:'$',F:'%',G:'&',H:'-',J:'+',K:'(',L:')'}; if (numbers[char]) insertEditorText(numbers[char]) }} onPointerDown={event => { if (char.length === 1 && char !== '⇧' && char !== '⌫') { const numbers = {Q:'1',W:'2',E:'3',R:'4',T:'5',Y:'6',U:'7',I:'8',O:'9',P:'0',A:'@',S:'#',D:'$',F:'%',G:'&',H:'-',J:'+',K:'(',L:')'}; longPressRef.current = null; const timer = window.setTimeout(() => { longPressRef.current = char; if (numbers[char]) insertEditorText(numbers[char]); }, 480); event.currentTarget.dataset.longTimer = String(timer) } }} onPointerUp={event => { if (event.currentTarget.dataset.longTimer) { clearTimeout(Number(event.currentTarget.dataset.longTimer)); delete event.currentTarget.dataset.longTimer } }} onPointerLeave={event => { if (event.currentTarget.dataset.longTimer) { clearTimeout(Number(event.currentTarget.dataset.longTimer)); delete event.currentTarget.dataset.longTimer } }}>{char === '⇧' || char === '⌫' ? char : <><small>{({'Q':'1','W':'2','E':'3','R':'4','T':'5','Y':'6','U':'7','I':'8','O':'9','P':'0'})[char] || ''}</small>{keyboardShift ? char : char.toLowerCase()}</>}</button>)}</div>)}
+          <div className="coding-key-row coding-bottom-row"><button className="special" onClick={() => setKeyboardMode('numbers')}>?123</button><button className="special" onClick={() => setKeyboardMode('symbols')}>{'=<'}</button><button onClick={() => insertEditorText(',')}>,</button><button className="space-key" onClick={() => insertEditorText(' ')}>English · space</button><button onClick={() => insertEditorText('.')}>.</button><button className="enter-key" onClick={() => editorRef.current?.trigger('keyboard','type', { text: '\n' })}>↵</button></div>
+        </> : <>
+          <div className="coding-key-row coding-number-row">{'1234567890'.split('').map(key => <button key={key} onClick={() => insertEditorText(key)}>{key}</button>)}</div>
+          <div className="coding-key-row coding-number-row">{(keyboardMode === 'numbers' ? ['@','#','$','%','&','-','+','(',')','/'] : ['~','`','|','•','√','π','÷','×','^','°']).map(key => <button key={key} onClick={() => insertEditorText(key)}>{key}</button>)}</div>
+          <div className="coding-key-row coding-bottom-row"><button className="special" onClick={() => setKeyboardMode('abc')}>ABC</button><button onClick={() => setKeyboardMode(keyboardMode === 'numbers' ? 'symbols' : 'numbers')}>{keyboardMode === 'numbers' ? '=<' : '?123'}</button><button onClick={() => insertEditorText(',')}>,</button><button className="space-key" onClick={() => insertEditorText(' ')}>space</button><button onClick={() => insertEditorText('.')}>.</button><button className="enter-key" onClick={() => editorRef.current?.trigger('keyboard','type', { text: '\n' })}>↵</button></div>
+        </>}
+      </div>}
 
-      <div className="floating-nav">
+
+      <div className="floating-nav" style={{ display: showCodingKeyboard ? 'none' : undefined }}>
         <button onClick={() => setActiveOverlay('tree')} title="Explorer"><FolderTree size={22} /></button>
         <button onClick={() => setActiveOverlay('tools')} title="Tools"><Wand2 size={22} /></button>
         <button onClick={() => setActiveOverlay('file')} title="Files"><File size={22} /></button>
@@ -1381,7 +1841,7 @@ const HyeEditorCore = () => {
         <button onClick={() => setActiveOverlay('console')} title="Console" style={{ color: activeOverlay === 'console' ? '#58a6ff' : undefined }}><Terminal size={22} /></button>
       </div>
 
-      {activeOverlay === 'tree' && <div className="overlay side-drawer" onClick={() => setActiveOverlay(null)}><div className="side-drawer-content" onClick={event => event.stopPropagation()} style={{ display: 'flex', flexDirection: 'column' }}><div style={{ padding: 12, borderBottom: '1px solid #333', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}><span style={{ fontSize: 12, fontWeight: 'bold' }}>EXPLORER</span><div style={{ display: 'flex', gap: 8 }}><button title="New file" style={iconButtonStyle} onClick={() => { setNewItemType('file'); setNewItemName(''); setActiveOverlay('newItem') }}><Plus size={15} /></button><button title="New folder" style={iconButtonStyle} onClick={() => { setNewItemType('folder'); setNewItemName(''); setActiveOverlay('newItem') }}><FolderPlus size={15} /></button><button title="Import" style={iconButtonStyle} onClick={importFiles}><Upload size={15} /></button><X size={16} onClick={() => setActiveOverlay(null)} /></div></div><div style={{ padding: '8px 10px', borderBottom: '1px solid #222' }}><input value={treeSearch} onChange={event => setTreeSearch(event.target.value)} placeholder="Filter files and folders…" style={{ width: '100%', boxSizing: 'border-box' }} /></div><div style={{ flex: 1, overflowY: 'auto', padding: '5px 0' }}>{renderFileTree()}</div><div style={{ padding: 10, borderTop: '1px solid #292d33', fontSize: 10, color: '#737984', overflowWrap: 'anywhere' }}>{workspacePath}</div></div></div>}
+      {activeOverlay === 'tree' && <div className="overlay side-drawer" onClick={() => setActiveOverlay(null)}><div className="side-drawer-content" onClick={event => event.stopPropagation()} style={{ display: 'flex', flexDirection: 'column' }}><div style={{ padding: 12, borderBottom: '1px solid #333', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}><span style={{ fontSize: 12, fontWeight: 'bold' }}>EXPLORER</span><div style={{ display: 'flex', gap: 8 }}><button title="New file" style={iconButtonStyle} onClick={() => { setNewItemType('file'); setNewItemName(''); setActiveOverlay('newItem') }}><Plus size={15} /></button><button title="New folder" style={iconButtonStyle} onClick={() => { setNewItemType('folder'); setNewItemName(''); setActiveOverlay('newItem') }}><FolderPlus size={15} /></button><button title="Import" style={iconButtonStyle} onClick={importFiles}><Upload size={15} /></button><X size={16} onClick={() => setActiveOverlay(null)} /></div></div><div style={{ padding: '8px 10px', borderBottom: '1px solid #222' }}><input value={treeSearch} onChange={event => setTreeSearch(event.target.value)} placeholder="Filter files and folders…" style={{ width: '100%', boxSizing: 'border-box' }} /></div><div style={{ flex: 1, overflowY: 'auto', padding: '5px 0' }} onDragOver={event => { event.preventDefault(); event.dataTransfer.dropEffect = 'move' }} onDrop={event => { event.preventDefault(); const source = files.find(file => file.id === event.dataTransfer.getData('text/hyecode-file-id')); if (source && workspacePath) moveItem(source, workspacePath) }}>{renderFileTree()}</div><div style={{ padding: 10, borderTop: '1px solid #292d33', fontSize: 10, color: '#737984', overflowWrap: 'anywhere' }}>{workspacePath}</div></div></div>}
 
             {activeOverlay === 'tools' && <div className="overlay center-modal" onClick={() => setActiveOverlay(null)}><div className="modal-content fixing-tools-modal" onClick={event => event.stopPropagation()}><div className="modal-header fixing-tools-header"><h3>Fixing Tools</h3><button className="icon-button fixing-tools-close" aria-label="Close fixing tools" onClick={() => setActiveOverlay(null)}><X size={18} /></button></div><div className="fixing-tools-list">
               <button className="fix-tool-option" onClick={() => { applyOfflineFixes('local'); setActiveOverlay(null) }}><span className="fix-tool-icon"><CheckCircle2 size={17} /></span><span className="fix-tool-copy"><strong>Quick Fix</strong><small>Clean trailing spaces and repeated blank lines. Does not change code logic or repair syntax.</small></span><ChevronRight size={16} /></button>
@@ -1394,7 +1854,7 @@ const HyeEditorCore = () => {
       {/* FIXED: FILE OPS - Added New Project and Close Project */}
       {activeOverlay === 'file' && <div className="overlay center-modal" onClick={() => setActiveOverlay(null)}><div className="modal-content" onClick={event => event.stopPropagation()}><div className="modal-header"><h3>File Operations</h3><X size={18} onClick={() => setActiveOverlay(null)} /></div><div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 8 }}>
         <div className="pill" onClick={() => { setActiveOverlay('project') }}><FolderOpen size={14} /> Open / New Project</div>
-        <div className="pill" onClick={() => { setFiles([]); setOpenFiles([]); setActiveId(null); setWorkspacePath(''); setSelectedFolder(''); setActiveOverlay(null); setStatus('Project closed') }}><X size={14} /> Close Project</div>
+        <div className="pill" onClick={() => { const temporaryFiles = files.filter(file => file.temporary); setFiles(temporaryFiles); filesRef.current = temporaryFiles; setOpenFiles(temporaryFiles.map(file => file.id)); setActiveId(temporaryFiles[0]?.id || null); setWorkspacePath(''); setSelectedFolder(''); setActiveOverlay(null); setStatus(temporaryFiles.length ? 'Project closed · temporary workspace remains open' : 'Project closed') }}><X size={14} /> Close Project</div>
         <div style={{ height: 1, background: '#333', margin: '4px 0' }} />
         <div className="pill" onClick={() => { setNewItemType('file'); setActiveOverlay('newItem') }}><Plus size={14} /> New File</div>
         <div className="pill" onClick={() => { setNewItemType('folder'); setActiveOverlay('newItem') }}><FolderPlus size={14} /> New Folder</div>
@@ -1413,7 +1873,7 @@ const HyeEditorCore = () => {
       {activeOverlay === 'aiFixChoice' && <div className="overlay center-modal ai-overlay" onClick={() => setActiveOverlay(null)}><div className="modal-content ai-entry-card ai-fix-choice" onClick={event => event.stopPropagation()}><div className="modal-header"><div><h3>AI FIX</h3><div className="ai-subtitle">Choose where to send the active file</div></div><button className="icon-button" aria-label="Close AI Fix" onClick={() => setActiveOverlay(null)}><X size={18}/></button></div><div className="ai-entry-options"><button onClick={() => runAIFix('local')}><Bot size={19}/><span><strong>Local AI</strong><small>{localModelLoaded ? 'Fix privately on this device' : 'Choose local AI; a model must be loaded first'}</small></span><ChevronRight size={16}/></button><button onClick={() => runAIFix('cloud')}><Cloud size={19}/><span><strong>Cloud AI</strong><small>Send the active file to your connected provider</small></span><ChevronRight size={16}/></button></div><div className="ai-fix-privacy-note">Only the active file is included. Review the returned code before inserting or saving it.</div></div></div>}
       {activeOverlay === 'bot' && botTab === 'home' && <div className="overlay center-modal ai-overlay" onClick={() => setActiveOverlay(null)}><div className="modal-content ai-entry-card" onClick={event => event.stopPropagation()}><div className="modal-header"><div><h3>AI ASSISTANCE</h3><div className="ai-subtitle">Choose how you want help</div></div><button className="icon-button" aria-label="Close AI assistance" onClick={() => setActiveOverlay(null)}><X size={18}/></button></div><div className="ai-entry-options"><button onClick={() => { setBotTab('ask'); setAiResult(null); setLocalSearch('') }}><BookOpen size={19}/><span><strong>Offline Help</strong><small>Search help, terms and templates without internet</small></span><ChevronRight size={16}/></button><button onClick={() => { setBotTab('cloud'); setAiResult(null) }}><Cloud size={19}/><span><strong>Cloud AI</strong><small>Chat with a connected provider using your own API key</small></span><ChevronRight size={16}/></button><button onClick={() => { setBotTab('local'); setAiResult(null) }}><Bot size={19}/><span><strong>Local AI</strong><small>Chat with a model running on this device</small></span><ChevronRight size={16}/></button></div></div></div>}
       {activeOverlay === 'bot' && ['offline','ask','help','templates'].includes(botTab) && <div className="overlay center-modal ai-overlay" onClick={() => setActiveOverlay(null)}><div className="modal-content" style={{ height: 'min(86dvh, 850px)', display: 'flex', flexDirection: 'column' }} onClick={event => event.stopPropagation()}><div className="modal-header offline-help-header"><button className="ai-back-button offline-help-back" onClick={() => setBotTab('home')}><ChevronRight size={16} style={{transform:'rotate(180deg)'}}/> AI</button><div className="offline-help-heading"><h3>OFFLINE HELP</h3><div className="ai-subtitle">Guides and templates stored on this device</div></div><button className="icon-button offline-help-close" aria-label="Close offline help" onClick={() => setActiveOverlay(null)}><X size={18}/></button></div><div className="bot-nav"><button className={botTab === 'ask' ? 'active' : ''} onClick={() => { setBotTab('ask'); setAiResult(null); setLocalSearch('') }}>TERMS</button><button className={botTab === 'help' ? 'active' : ''} onClick={() => { setBotTab('help'); setAiResult(null); setLocalSearch('') }}>HELP</button><button className={botTab === 'templates' ? 'active' : ''} onClick={() => { setBotTab('templates'); setAiResult(null); setLocalSearch('') }}>TEMPLATES</button></div>
-      {(botTab === 'ask' || botTab === 'help' || botTab === 'templates') && <div style={{padding:'10px 12px',borderBottom:'1px solid #292d33',fontSize:11,color:'#8c96a5'}}>Offline library · no account or internet required. Search and open saved references below.</div>}{(botTab === 'ask' || botTab === 'help' || botTab === 'templates') && <><div style={{ padding: 12, borderBottom: '1px solid #292d33', display: 'flex', gap: 8 }}><Search size={16} style={{ flexShrink: 0, marginTop: 8, color: '#777' }} /><input value={localSearch} onChange={event => setLocalSearch(event.target.value)} placeholder={botTab === 'templates' ? 'Search saved templates…' : botTab === 'help' ? 'Search offline syntax help…' : 'Search saved references…'} style={{ flex: 1, minWidth: 0 }} /></div><div style={{ padding: 12, flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>{aiResult && <div style={{ background: '#111418', border: `1px solid ${aiResult.source === 'ai' ? '#23558c' : '#39332a'}`, padding: 12, borderRadius: 8 }}><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}><strong style={{ fontSize: 12 }}>{aiResult.name}</strong><span style={{ fontSize: 9, color: aiResult.source === 'ai' ? '#79b8ff' : '#d6ad65', flexShrink: 0 }}>{aiResult.source === 'ai' ? 'ONLINE AI' : 'OFFLINE'}</span></div>{(aiResult.result || aiResult.desc) && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontFamily: 'inherit', lineHeight: 1.55, fontSize: 11, color: '#ddd', maxHeight: 220, overflow: 'auto', margin: '8px 0' }}>{aiResult.result || aiResult.desc}</pre>}{aiResult.code && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 11, color: '#c8e1ff', background: '#080a0d', padding: 10, borderRadius: 6, maxHeight: 260, overflow: 'auto', margin: '8px 0' }}>{aiResult.code}</pre>}{aiResult.desc && aiResult.result && aiResult.desc !== aiResult.result && aiResult.source === 'local' && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontFamily: 'inherit', fontSize: 11, color: '#aaa', margin: '8px 0' }}>{aiResult.desc}</pre>}<div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>{(aiResult.code || aiResult.result || aiResult.desc) && <button className="pill" onClick={async () => { try { await navigator.clipboard.writeText([aiResult.result, aiResult.desc !== aiResult.result ? aiResult.desc : '', aiResult.code].filter(Boolean).join('\n\n')); setStatus('AI response copied') } catch { setStatus('Clipboard unavailable') } }}><Copy size={13} /> Copy response</button>}{aiResult.code && <button className="btn-main" onClick={() => insertCode(aiResult.code)}>Insert code</button>}</div></div>}<div style={{ fontSize: 10, color: '#777', padding: '4px 0' }}>SAVED OFFLINE LIBRARY · {localItems.length} MATCHES</div>{localItems.map((item, index) => <button key={`${item.name}-${index}`} className="tree-item" onClick={() => selectLocalItem(botTab, item)} style={{ textAlign: 'left', border: '1px solid #25282e', borderRadius: 7, padding: 10, display: 'flex', alignItems: 'center', gap: 8, color: '#ddd', background: '#0d0f12' }}>{botTab === 'templates' ? <FileCode size={15} /> : botTab === 'help' ? <BookOpen size={15} /> : <HelpCircle size={15} />}<span style={{ flex: 1 }}>{item.name}</span><ChevronRight size={14} /></button>)}{localItems.length === 0 && <div style={{ padding: 12, color: '#777', fontSize: 11 }}>No saved items match this search. Try a shorter term or clear the search.</div>}</div></>}</div></div>}
+      {(botTab === 'ask' || botTab === 'help' || botTab === 'templates') && <div style={{padding:'10px 12px',borderBottom:'1px solid #292d33',fontSize:11,color:'#8c96a5'}}>Offline library · no account or internet required. Search and open saved references below.</div>}{(botTab === 'ask' || botTab === 'help' || botTab === 'templates') && <><div style={{ padding: 12, borderBottom: '1px solid #292d33', display: 'flex', gap: 8 }}><Search size={16} style={{ flexShrink: 0, marginTop: 8, color: '#777' }} /><input value={localSearch} onChange={event => setLocalSearch(event.target.value)} placeholder={botTab === 'templates' ? 'Search saved templates…' : botTab === 'help' ? 'Search offline syntax help…' : 'Search saved references…'} style={{ flex: 1, minWidth: 0 }} /></div><div style={{ padding: 12, flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>{aiResult && <div style={{ background: '#111418', border: `1px solid ${aiResult.source === 'ai' ? '#23558c' : '#39332a'}`, padding: 12, borderRadius: 8 }}><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}><strong style={{ fontSize: 12 }}>{aiResult.name}</strong><span style={{ fontSize: 9, color: aiResult.source === 'ai' ? '#79b8ff' : '#d6ad65', flexShrink: 0 }}>{aiResult.source === 'ai' ? 'ONLINE AI' : 'OFFLINE'}</span></div>{(aiResult.result || aiResult.desc) && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontFamily: 'inherit', lineHeight: 1.55, fontSize: 11, color: '#ddd', maxHeight: 220, overflow: 'auto', margin: '8px 0' }}>{aiResult.result || aiResult.desc}</pre>}{aiResult.code && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 11, color: '#c8e1ff', background: '#080a0d', padding: 10, borderRadius: 6, maxHeight: 260, overflow: 'auto', margin: '8px 0' }}>{aiResult.code}</pre>}{aiResult.desc && aiResult.result && aiResult.desc !== aiResult.result && aiResult.source === 'local' && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontFamily: 'inherit', fontSize: 11, color: '#aaa', margin: '8px 0' }}>{aiResult.desc}</pre>}<div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>{(aiResult.code || aiResult.result || aiResult.desc) && <button className="pill" onClick={() => storeInternalClipboard([aiResult.result, aiResult.desc !== aiResult.result ? aiResult.desc : '', aiResult.code].filter(Boolean).join('\n\n'), 'copy')}><Copy size={13} /> Copy response</button>}{aiResult.code && <button className="btn-main" onClick={() => insertCode(aiResult.code)}>Insert code</button>}</div></div>}<div style={{ fontSize: 10, color: '#777', padding: '4px 0' }}>SAVED OFFLINE LIBRARY · {localItems.length} MATCHES</div>{localItems.map((item, index) => <button key={`${item.name}-${index}`} className="tree-item" onClick={() => selectLocalItem(botTab, item)} style={{ textAlign: 'left', border: '1px solid #25282e', borderRadius: 7, padding: 10, display: 'flex', alignItems: 'center', gap: 8, color: '#ddd', background: '#0d0f12' }}>{botTab === 'templates' ? <FileCode size={15} /> : botTab === 'help' ? <BookOpen size={15} /> : <HelpCircle size={15} />}<span style={{ flex: 1 }}>{item.name}</span><ChevronRight size={14} /></button>)}{localItems.length === 0 && <div style={{ padding: 12, color: '#777', fontSize: 11 }}>No saved items match this search. Try a shorter term or clear the search.</div>}</div></>}</div></div>}
 
       {activeOverlay === 'bot' && (botTab === 'local' || botTab === 'cloud') && <div style={{position:'fixed', inset:0, zIndex:3000, pointerEvents:'none'}} />}
       {activeOverlay === 'bot' && botTab === 'local' && <div className="overlay ai-overlay ai-chat-screen" onClick={() => setActiveOverlay(null)}><div className="modal-content" onClick={event => event.stopPropagation()}><div className="modal-header ai-chat-header"><div className="ai-chat-topline"><button className="ai-back-button" onClick={() => setBotTab('home')}><ChevronRight size={16} style={{transform:'rotate(180deg)'}}/> Back</button><div className="ai-chat-heading"><h3>LOCAL AI</h3><div className="ai-subtitle">On-device · private when the model is loaded</div></div><button className="icon-button ai-close-button" aria-label="Close local AI" onClick={() => setActiveOverlay(null)}><X size={17}/></button></div><div className="ai-chat-actions-row"><button className="pill" onClick={() => { setAskInput(''); setAiResult(null) }}>New Chat</button><button className="pill" onClick={chooseLocalModel}><Settings size={14}/> Settings</button></div></div><div style={{padding:16,display:'grid',gap:12,overflowY:'auto'}}><div style={{border:'1px solid #303640',borderRadius:10,padding:14}}><div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8}}><strong>On-device coding model</strong><span style={{fontSize:10,color:localModelLoaded?'#7ee787':localModelStatus==='installed'?'#79b8ff':'#d5b36a'}}>{localModelLoaded?'READY · OFFLINE':localModelStatus==='installed'?'INSTALLED':'NOT INSTALLED'}</span></div><p style={{fontSize:12,color:'#9aa4b2',lineHeight:1.6}}>After installation, prompts run on this phone without sending code to a cloud provider. Model quality and speed depend on the model and available memory.</p><p style={{fontSize:11,color:'#8c95a3',lineHeight:1.55,overflowWrap:'anywhere'}}>{localModelNote}</p>{localModelStatus==='installed'&&<button className="btn-main" style={{width:'100%',marginBottom:8}} disabled={localModelBusy||localModelLoaded} onClick={loadLocalModel}>{localModelBusy?'Working…':localModelLoaded?'Model loaded':'Load model into memory'}</button>}</div><form onSubmit={event=>{event.preventDefault();askLocalModel()}} style={{display:'grid',gap:8}}><textarea value={askInput} onChange={event=>setAskInput(event.target.value)} rows={4} placeholder="Ask for code, debugging help, or an explanation…" style={{width:'100%',boxSizing:'border-box',resize:'vertical'}}/><button className="btn-main" type="submit" disabled={aiBusy||localModelBusy||!askInput.trim()||!localModelLoaded}>{aiBusy?'Generating on device…':'Ask local model'}</button></form>{aiResult&&<div style={{border:'1px solid #303640',borderRadius:9,padding:12,maxHeight:300,overflowY:'auto'}}><strong style={{fontSize:12}}>{aiResult.name}</strong><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',fontSize:11,lineHeight:1.6,color:'#cbd3df'}}>{aiResult.result}</pre>{aiResult.code&&<pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',fontSize:11,color:'#b7dcff'}}>{aiResult.code}</pre>}{aiResult.code&&<button className="pill" onClick={()=>insertCode(aiResult.code)}>Insert code</button>}</div>}<button className="pill" onClick={chooseLocalModel}><Download size={14}/> Manage model download and storage <ChevronRight size={14}/></button></div></div></div>}
@@ -1421,7 +1881,11 @@ const HyeEditorCore = () => {
       {activeOverlay === 'aiSettings' && <div className="overlay ai-overlay" onClick={() => setActiveOverlay('bot')} style={{zIndex:3200,alignItems:'stretch',justifyContent:'stretch',padding:0}}><div className="modal-content" onClick={event => event.stopPropagation()} style={{width:'100%',height:'100dvh',maxHeight:'100dvh',borderRadius:0,display:'flex',flexDirection:'column',boxSizing:'border-box'}}><div className="modal-header"><div><h3 style={{margin:0}}>AI PROVIDER HUB</h3><div style={{fontSize:10,color:'#8c98a8',marginTop:4}}>Choose how Hyecode assists you</div></div><button className="ai-back-button" aria-label="Back to AI chat" onClick={() => setActiveOverlay('bot')}><ChevronRight size={16} style={{transform:'rotate(180deg)'}}/> Back</button></div><div className="bot-nav"><button className={aiSettingsTab==='local'?'active':''} onClick={()=>setAiSettingsTab('local')}>LOCAL</button><button className={aiSettingsTab==='cloud'?'active':''} onClick={()=>setAiSettingsTab('cloud')}>CLOUD</button></div><div style={{padding:16,overflowY:'auto',display:'grid',gap:12}}>{aiSettingsTab==='local' ? <><h4 style={{margin:'0 0 4px'}}>On-device model</h4><div style={{fontSize:12,color:'#aeb7c4',lineHeight:1.65}}>Choose a direct HTTPS link to a GGUF model file hosted on Hugging Face or another trusted host. The file is stored outside the APK in Hyecode's app-specific model folder. Android DownloadManager handles long downloads and retries across many network interruptions. A valid GGUF header is checked after download; SHA-256 verification is optional but recommended when you publish a model.</div><label style={{fontSize:11,color:'#9aa4b2'}}>Direct model file URL<input value={localModelUrl} onChange={e=>setLocalModelUrl(e.target.value)} placeholder="https://huggingface.co/owner/repo/resolve/main/model.gguf" inputMode="url" autoCapitalize="none" style={{display:'block',width:'100%',boxSizing:'border-box',marginTop:6}}/></label><label style={{fontSize:11,color:'#9aa4b2'}}>Model filename<input value={localModelFileName} onChange={e=>setLocalModelFileName(e.target.value)} placeholder="hyecode-coder.gguf" autoCapitalize="none" style={{display:'block',width:'100%',boxSizing:'border-box',marginTop:6}}/></label><label style={{fontSize:11,color:'#9aa4b2'}}>Expected SHA-256 (optional)<input value={localModelSha256} onChange={e=>setLocalModelSha256(e.target.value)} placeholder="64 hexadecimal characters" autoCapitalize="none" style={{display:'block',width:'100%',boxSizing:'border-box',marginTop:6}}/></label><div style={{border:'1px solid #303640',borderRadius:9,padding:12}}><div style={{display:'flex',justifyContent:'space-between',gap:8,alignItems:'center'}}><strong>Model status</strong><span style={{fontSize:10,color:localModelLoaded?'#7ee787':localModelStatus==='installed'?'#79b8ff':localModelStatus==='downloading'?'#e3b341':'#aeb7c4'}}>{localModelLoaded?'LOADED':localModelStatus.toUpperCase()}</span></div>{localModelBusy&&<div style={{height:5,background:'#242830',borderRadius:9,overflow:'hidden',marginTop:10}}><div style={{height:'100%',width:`${localModelProgress}%`,background:'#62b9ff',transition:'width .2s'}}/></div>}<div style={{fontSize:11,color:'#8e98a7',marginTop:8,lineHeight:1.6}}>{localModelBusy&&localModelProgress>0?`${localModelProgress}% downloaded`:localModelNote}</div></div><div style={{display:'flex',gap:8,flexWrap:'wrap'}}>{localModelStatus==='downloading'||localModelDownloadId?<button className="pill" onClick={cancelLocalModelDownload} disabled={!localModelDownloadId}>Cancel download</button>:<button className="btn-main" onClick={startLocalModelDownload} disabled={localModelBusy||localModelLoaded||!localModelUrl.trim()}><Download size={14}/> {localModelStatus==='installed'?'Download again':'Download model'}</button>}{localModelStatus==='installed'&&<button className="pill" onClick={loadLocalModel} disabled={localModelBusy||localModelLoaded}>Load model</button>}{localModelStatus==='installed'&&<button className="pill" onClick={deleteLocalModel} disabled={localModelBusy}>Delete model</button>}{localModelLoaded&&<button className="pill" onClick={async()=>{try{await LocalLlama.unloadModel();setLocalModelLoaded(false);setLocalModelNote('Model unloaded from memory. The downloaded file is kept.')}catch(e){setLocalModelNote(e.message)}}} disabled={localModelBusy}>Unload from memory</button>}</div><div style={{fontSize:11,color:'#d5b36a',lineHeight:1.55}}>For the smoothest experience, choose a small quantized model. Larger models need more free storage and memory and may not load on this phone. Download models only from sources you trust.</div></> : <><h4 style={{margin:'0 0 4px'}}>Your cloud provider</h4><div style={{fontSize:11,color:'#9aa4b2'}}>Choose a provider</div><div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(135px,1fr))',gap:8}}>{[{id:'openrouter',name:'OpenRouter',desc:'Many models · compatible API',base:'https://openrouter.ai/api/v1'},{id:'openai',name:'OpenAI API',desc:'OpenAI models',base:'https://api.openai.com/v1'},{id:'gemini',name:'Google Gemini',desc:'Gemini via compatible API',base:'https://generativelanguage.googleapis.com/v1beta/openai'},{id:'groq',name:'Groq',desc:'Fast hosted inference',base:'https://api.groq.com/openai/v1'},{id:'anthropic',name:'Anthropic',desc:'Claude · Messages API',base:'https://api.anthropic.com/v1'},{id:'custom',name:'Custom API',desc:'OpenAI-compatible endpoint',base:''}].map(provider=><button key={provider.id} type="button" onClick={()=>{setCloudProvider(provider.id);setCloudBaseUrl(provider.base)}} style={{textAlign:'left',padding:10,borderRadius:9,border:cloudProvider===provider.id?'1px solid #777':'1px solid #292929',background:cloudProvider===provider.id?'#202020':'#080808',color:'#e6edf3',cursor:'pointer'}}><strong style={{fontSize:12,display:'block'}}>{provider.name}</strong><span style={{fontSize:10,color:'#98a4b4',display:'block',marginTop:4}}>{provider.desc}</span></button>)}<div style={{position:'relative',padding:10,borderRadius:9,border:'1px solid #343943',background:'#0c0d10',opacity:.62}}><strong style={{fontSize:12,display:'block'}}>GitHub Copilot</strong><span style={{position:'absolute',right:6,top:6,fontSize:8,fontWeight:800,color:'#111',background:'#e3b341',padding:'3px 5px',borderRadius:4}}>COMING SOON</span><span style={{fontSize:10,color:'#98a4b4',display:'block',marginTop:4}}>Not connected yet</span></div></div><label style={{fontSize:11,color:'#9aa4b2'}}>API base URL<input value={cloudBaseUrl} onChange={e=>setCloudBaseUrl(e.target.value)} placeholder="https://provider.example/v1" style={{display:'block',width:'100%',boxSizing:'border-box',marginTop:6}}/></label><label style={{fontSize:11,color:'#9aa4b2'}}>Model ID<input value={cloudModel} onChange={e=>setCloudModel(e.target.value)} placeholder="e.g. provider/model-name" style={{display:'block',width:'100%',boxSizing:'border-box',marginTop:6}}/></label><label style={{fontSize:11,color:'#9aa4b2'}}>API key (session only)<input type="password" autoComplete="off" value={cloudKey} onChange={e=>setCloudKey(e.target.value)} placeholder={cloudConnected?'Re-enter key to change connection':'Paste your provider API key'} style={{display:'block',width:'100%',boxSizing:'border-box',marginTop:6}}/></label><div style={{border:'1px solid #303030',background:'#090909',borderRadius:8,padding:10,fontSize:11,color:'#bdbdbd',lineHeight:1.6}}><strong style={{display:'block',marginBottom:4}}>Connection and privacy notes</strong>Your API key is kept in memory for this session and sent directly to the selected provider; Hyecode does not pay for requests. The provider may charge you. Model IDs and access permissions come from your provider account. Gemini and Groq use OpenAI-compatible chat endpoints; Anthropic uses its separate Messages API and may be blocked by browser CORS policy. Custom endpoints must support the OpenAI chat-completions format. Review code for secrets before sending it. GitHub Copilot is only a Coming Soon placeholder.</div><div style={{display:'flex',gap:8,flexWrap:'wrap'}}><button className="btn-main" onClick={saveCloudSettings}><CheckCircle2 size={14}/> Save connection</button><button className="pill" onClick={disconnectCloud}><Unplug size={14}/> Disconnect</button></div></>}</div></div></div>}
       {activeOverlay === 'github' && <div className="overlay center-modal" onClick={() => setActiveOverlay(null)}><div className="modal-content" onClick={event => event.stopPropagation()} style={{width:'min(95vw,620px)',maxHeight:'90dvh',display:'flex',flexDirection:'column'}}><div className="modal-header"><h3><GitHubMark size={17} style={{verticalAlign:'middle',marginRight:7}}/>GITHUB</h3><X size={18} onClick={()=>setActiveOverlay(null)}/></div>{!githubConnected ? <div style={{padding:16,display:'grid',gap:10,overflowY:'auto'}}><p style={{fontSize:12,color:'#aeb7c4',lineHeight:1.65,marginTop:0}}>Connect with a GitHub access token that can read the repositories you want to open. HyeCode keeps the token in memory for this session and asks you to reconnect after restarting.</p><input type="password" autoComplete="off" value={githubToken} onChange={e=>setGithubToken(e.target.value)} placeholder="GitHub personal access token"/><button className="btn-main" onClick={connectGitHub} disabled={githubBusy}>{githubBusy?'Connecting…':'Connect GitHub'}</button><div style={{fontSize:11,color:'#8b949e'}}>Your token controls which repositories HyeCode can access. Keep it private, especially on a shared device.</div></div> : <><div style={{padding:12,borderBottom:'1px solid #292d33',display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}><div style={{flex:1,minWidth:120,fontSize:12}}><strong>{githubUser?.login}</strong><span style={{color:'#7b8796'}}> · {githubRepos.length} repositories</span></div><button className="pill" onClick={refreshGitHubRepos} disabled={githubBusy}><RefreshCw size={13}/> Refresh</button><button className="pill" onClick={disconnectGitHub}><Unplug size={13}/> Disconnect</button></div><div style={{padding:12,display:'grid',gap:8,borderBottom:'1px solid #292d33'}}><label style={{fontSize:11,color:'#9aa4b2'}}>Import destination parent path<input value={clonePath} onChange={e=>setClonePath(e.target.value)} style={{display:'block',width:'100%',boxSizing:'border-box',marginTop:5}}/></label><input value={githubRepoQuery} onChange={e=>setGithubRepoQuery(e.target.value)} placeholder="Filter repositories…"/></div><div style={{padding:10,overflowY:'auto',minHeight:100,flex:1}}>{githubRepos.filter(repo=>`${repo.full_name} ${repo.description||''}`.toLowerCase().includes(githubRepoQuery.toLowerCase())).map(repo=><div key={repo.id} style={{display:'flex',gap:8,alignItems:'center',padding:'10px 2px',borderBottom:'1px solid #202329'}}><div style={{flex:1,minWidth:0}}><strong style={{fontSize:12,overflowWrap:'anywhere'}}>{repo.full_name}</strong><div style={{fontSize:10,color:'#7e8998',marginTop:4}}>{repo.private?'Private':'Public'} · {repo.default_branch} · {repo.language||'Unknown language'}</div></div><button className="pill" onClick={()=>cloneGitHubRepo(repo)} disabled={githubBusy}><Download size={13}/> Download & Open</button></div>)}{!githubRepos.length&&<div style={{padding:20,color:'#7e8998',fontSize:12}}>No repositories found. Refresh or check token permissions.</div>}</div><div style={{padding:10,borderTop:'1px solid #292d33',fontSize:10,color:'#d7b46a'}}>This imports the repository files as a ZIP snapshot. It does not include Git history or sync changes back to GitHub.</div></>}</div></div>}
 
-      {activeOverlay === 'problems' && <div className="overlay" style={{ zIndex: 2700, alignItems: 'flex-end', justifyContent: 'center' }} onClick={() => setActiveOverlay(null)}><section onClick={event => event.stopPropagation()} style={{ width: '100%', maxHeight: '82dvh', minHeight: 300, display: 'flex', flexDirection: 'column', background: '#090a0c', color: '#d4d4d4', border: '1px solid #292d33', borderRadius: '16px 16px 0 0', overflow: 'hidden', boxShadow: '0 -18px 60px rgba(0,0,0,.55)' }}><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '13px 15px', borderBottom: '1px solid #25282e' }}><div style={{ display: 'flex', alignItems: 'center', gap: 9 }}><ProblemsNavIcon size={20}/><div><strong style={{ fontSize: 13 }}>PROBLEMS</strong></div></div><button style={iconButtonStyle} onClick={() => setActiveOverlay(null)}><X size={16}/></button></div><div style={{ flex: 1, overflowY: 'auto' }}>{visibleProblems.map(problem => <button key={problem.id} onClick={() => { const target = files.find(file => file.id === problem.fileId || file.name === problem.fileName); if (target) { openTab(target.id); setActiveOverlay(null); window.setTimeout(() => { editorRef.current?.setPosition({ lineNumber: Math.max(1, problem.line || 1), column: Math.max(1, problem.column || 1) }); editorRef.current?.focus() }, 100) } }} style={{ width: '100%', textAlign: 'left', display: 'flex', gap: 10, alignItems: 'flex-start', padding: '11px 14px', border: 0, borderBottom: '1px solid #1a1d22', background: 'transparent', color: '#d5d9df', cursor: 'pointer' }}><span style={{ color: problem.severity === 'error' ? '#ff6b6b' : '#e3b341', fontSize: 10, fontWeight: 700, width: 47, flexShrink: 0 }}>{problem.severity.toUpperCase()}</span><span style={{ flex: 1, minWidth: 0 }}><span style={{ display: 'block', fontSize: 12, overflowWrap: 'anywhere' }}>{problem.message}</span><span style={{ display: 'block', fontSize: 10, color: '#777', marginTop: 5 }}>{problem.fileName} · {problem.line}:{problem.column}</span></span></button>)}{!visibleProblems.length && <div style={{ padding: 30, textAlign: 'center', color: '#7ee787', fontSize: 12 }}><CheckCircle2 size={22} style={{ display: 'block', margin: '0 auto 10px' }}/>No problems detected.</div>}</div></section></div>}
+      {activeOverlay === 'shareDestination' && <div className="overlay center-modal" style={{ zIndex: 2900 }} onClick={() => setActiveOverlay(null)}><div className="modal-content" onClick={event => event.stopPropagation()} style={{ width: 'min(94vw,520px)', maxHeight: '84dvh', overflow: 'auto' }}><div className="modal-header"><div><h3>Send to Hyecode</h3><small style={{color:'#8b949e'}}>Complete selection · {pendingSharedTextRef.current.length.toLocaleString()} characters</small></div><button style={iconButtonStyle} onClick={() => setActiveOverlay(null)}><X size={17}/></button></div><div style={{padding:14,display:'flex',flexDirection:'column',gap:9}}><p style={{fontSize:11,color:'#aab3c0',lineHeight:1.5}}>Choose an existing project folder, create a new file in another directory, or start a new project. The received text remains available in this temporary workspace until you save it.</p>{workspacePath && <><strong style={{fontSize:10,color:'#79b8ff'}}>CURRENT PROJECT</strong><button className="pill" onClick={() => saveSharedSelectionInto(workspacePath)}><FolderOpen size={14}/> {workspacePath}</button>{files.filter(file => file.type === 'directory').map(folder => <button key={folder.id} className="pill" onClick={() => saveSharedSelectionInto(folder.path)}><FolderClosed size={14}/> {folder.path}</button>)}</>}{projectHistory.filter(path => path !== workspacePath).map(path => <button key={path} className="pill" onClick={() => saveSharedSelectionInto(path)}><FolderOpen size={14}/> Existing project · {path}</button>)}{workspacePath && files.some(file => file.type === 'file' && !file.binary && !file.unreadable && !file.temporary) && <><strong style={{fontSize:10,color:'#79b8ff',marginTop:6}}>EXISTING FILES · APPEND OR REPLACE</strong><div style={{display:'flex',flexDirection:'column',gap:7,maxHeight:220,overflowY:'auto'}}>{files.filter(file => file.type === 'file' && !file.binary && !file.unreadable && !file.temporary).map(file => <div key={file.id} style={{border:'1px solid #2c333d',borderRadius:9,padding:9,display:'flex',flexDirection:'column',gap:6}}><span style={{fontSize:11,overflowWrap:'anywhere'}}><FileTypeIcon name={file.name}/> {file.path}</span><div style={{display:'flex',gap:6}}><button className="pill" style={{flex:1,justifyContent:'center'}} onClick={() => saveSharedSelectionToFile(file,'append')}><Plus size={12}/> Append</button><button className="pill" style={{flex:1,justifyContent:'center'}} onClick={() => saveSharedSelectionToFile(file,'replace')}><Replace size={12}/> Replace</button></div></div>)}</div></> }<button className="pill" onClick={() => promptShareDestination(false)}><FilePlusFallback/> Create file in a directory…</button><button className="pill" onClick={() => promptShareDestination(true)}><FolderPlus size={14}/> Create new project…</button><button className="pill" style={{justifyContent:'center'}} onClick={() => setActiveOverlay(null)}>Keep editing in temporary workspace</button></div></div></div>}
+
+      {activeOverlay === 'clipboard' && <div className="overlay" style={{ zIndex: 2750, alignItems: 'flex-end', justifyContent: 'center' }} onClick={() => setActiveOverlay(null)}><section onClick={event => event.stopPropagation()} style={{ width: '100%', maxHeight: '82dvh', minHeight: 260, display: 'flex', flexDirection: 'column', background: '#090a0c', color: '#d4d4d4', border: '1px solid #292d33', borderRadius: '16px 16px 0 0', overflow: 'hidden' }}><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: 13, borderBottom: '1px solid #25282e' }}><strong><ClipboardList size={16} style={{ verticalAlign: 'middle', marginRight: 8 }}/>HYECode CLIPBOARD</strong><button style={iconButtonStyle} onClick={() => setActiveOverlay(null)}><X size={16}/></button></div><div style={{ padding: '8px 13px', color: '#8b949e', fontSize: 10 }}>Stored independently in IndexedDB. Entries are not limited to Gboard's clipboard length.</div>{clipboardError && <div style={{ padding: 10, color: '#e3b341', fontSize: 10 }}>{clipboardError}</div>}<div style={{ flex: 1, overflowY: 'auto' }}>{clipboardItems.map(entry => <div key={entry.id} style={{ padding: 12, borderTop: '1px solid #202329' }}><div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, color: '#8b949e', fontSize: 10 }}><span>{entry.action.toUpperCase()} · {new Date(entry.createdAt).toLocaleString()}</span><span>{entry.characters.toLocaleString()} characters</span></div><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 110, overflow: 'auto', fontSize: 11, color: '#d6deeb', margin: '8px 0' }}>{entry.text}</pre><div style={{ display: 'flex', gap: 7 }}><button className="pill" onClick={() => pasteInternalClipboard(entry)}><ClipboardList size={13}/> Paste</button><button className="pill" onClick={() => storeInternalClipboard(entry.text, 'copy')}><Copy size={13}/> Copy again</button><button className="pill" onClick={async () => { await deleteClipboardEntry(entry.id); refreshClipboard() }}><Trash2 size={13}/> Delete</button></div></div>)}{!clipboardItems.length && <div style={{ padding: 28, textAlign: 'center', color: '#858d98', fontSize: 12 }}>Your Hyecode clipboard is empty.</div>}</div></section></div>}
+
+      {activeOverlay === 'problems' && <div className="overlay" style={{ zIndex: 2700, alignItems: 'flex-end', justifyContent: 'center' }} onClick={() => setActiveOverlay(null)}><section onClick={event => event.stopPropagation()} style={{ width: '100%', maxHeight: '82dvh', minHeight: 300, display: 'flex', flexDirection: 'column', background: '#090a0c', color: '#d4d4d4', border: '1px solid #292d33', borderRadius: '16px 16px 0 0', overflow: 'hidden', boxShadow: '0 -18px 60px rgba(0,0,0,.55)' }}><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '13px 15px', borderBottom: '1px solid #25282e' }}><div style={{ display: 'flex', alignItems: 'center', gap: 9 }}><ProblemsNavIcon size={20}/><div><strong style={{ fontSize: 13 }}>PROBLEMS</strong></div></div><button style={iconButtonStyle} onClick={() => setActiveOverlay(null)}><X size={16}/></button></div><div style={{ flex: 1, overflowY: 'auto' }}>{visibleProblems.map(problem => <button key={problem.id} disabled={!problem.fileId} onClick={() => navigateToProblem(problem)} style={{ width: '100%', textAlign: 'left', display: 'flex', gap: 10, alignItems: 'flex-start', padding: '11px 14px', border: 0, borderBottom: '1px solid #1a1d22', background: 'transparent', color: '#d5d9df', cursor: problem.fileId ? 'pointer' : 'default', opacity: problem.fileId ? 1 : .72 }}><span style={{ color: problem.severity === 'error' ? '#ff6b6b' : '#e3b341', fontSize: 10, fontWeight: 700, width: 47, flexShrink: 0 }}>{problem.severity.toUpperCase()}</span><span style={{ flex: 1, minWidth: 0 }}><span style={{ display: 'block', fontSize: 12, overflowWrap: 'anywhere' }}>{problem.message}</span><span style={{ display: 'block', fontSize: 10, color: '#aab7c8', marginTop: 5, overflowWrap: 'anywhere' }}><FileTypeIcon name={problem.fileName} size={11}/> {problem.filePath || problem.fileName} · line {problem.line}, column {problem.column}</span><span style={{ display: 'block', fontSize: 9, color: problem.fileId ? '#58a6ff' : '#777', marginTop: 4 }}>{problem.fileId ? 'Tap to open at this position' : `${problem.source} · source location unavailable`}</span></span><ChevronRight size={14} style={{ marginTop: 5, color: problem.fileId ? '#58a6ff' : '#555' }}/></button>)}{!visibleProblems.length && <div style={{ padding: 30, textAlign: 'center', color: '#7ee787', fontSize: 12 }}><CheckCircle2 size={22} style={{ display: 'block', margin: '0 auto 10px' }}/>No problems detected.</div>}</div></section></div>}
 
       {activeOverlay === 'search' && <div className="overlay center-modal" style={{ zIndex: 2800 }} onClick={() => setActiveOverlay(null)}><div className="modal-content" onClick={event => event.stopPropagation()} style={{ width: 'min(94vw, 720px)', maxHeight: '88dvh', display: 'flex', flexDirection: 'column' }}><div className="modal-header"><h3>Search & Replace</h3><X size={18} onClick={() => setActiveOverlay(null)}/></div><div style={{ padding: 12, display: 'grid', gap: 8, borderBottom: '1px solid #292d33' }}><input value={globalSearch} onChange={event => setGlobalSearch(event.target.value)} placeholder="Find..." autoFocus/><input value={globalReplace} onChange={event => setGlobalReplace(event.target.value)} placeholder="Replace with..."/><div style={{ display: 'flex', gap: 8 }}><button className="btn-main" onClick={replaceAcrossProject} disabled={!globalSearch}>Replace all</button></div></div><div style={{ overflowY: 'auto', minHeight: 100, flex: 1 }}>{projectSearchResults.map(result => <button key={result.id} onClick={() => { openTab(result.fileId); setActiveOverlay(null); window.setTimeout(() => { editorRef.current?.setPosition({ lineNumber: result.line, column: result.column }); editorRef.current?.revealPositionInCenter({ lineNumber: result.line, column: result.column }); }, 100) }} style={{ width: '100%', textAlign: 'left', border: 0, borderBottom: '1px solid #222', background: 'transparent', color: '#ddd', padding: '9px 12px', cursor: 'pointer' }}><div style={{ fontSize: 10, color: '#aaa', marginBottom: 4 }}>{result.fileName}:{result.line}</div><div style={{ fontSize: 11, whiteSpace: 'pre-wrap' }}>{result.text}</div></button>)}</div></div></div>}
 
@@ -1429,7 +1893,7 @@ const HyeEditorCore = () => {
 
       {showPermissionNotice && <div className="overlay center-modal" style={{ zIndex: 5000, background: 'rgba(0,0,0,.82)' }}><div className="modal-content" style={{ width: 'min(92vw, 460px)', border: '1px solid #3a3d43' }}><div className="modal-header"><h3>Allow storage access</h3></div><div style={{ padding: 18, color: '#c4c8ce', fontSize: 12, lineHeight: 1.7 }}><p>Hyecode needs Android file-management access to open, create, edit, rename and save project files in shared storage.</p><p style={{ color: '#8b949e' }}>On Android 11 and newer, allow <strong>All files access</strong> in the system prompt. If you skipped it, open Settings → Apps → Hyecode → Special app access → All files access and enable it. Android may label storage permissions differently on older versions.</p><button className="btn-main" style={{ width: '100%', marginTop: 8 }} onClick={closePermissionNotice}>Continue</button></div></div></div>}
 
-      {!showPermissionNotice && recoveryAvailable && !workspacePath && <div className="overlay center-modal" style={{ zIndex: 4900 }}><div className="modal-content" style={{ width: 'min(92vw, 460px)' }}><div className="modal-header"><h3>Recover unsaved work?</h3><X size={18} onClick={() => { setRecoveryAvailable(false); safeStorage.set('hye_recovery', null) }}/></div><div style={{ padding: 16, color: '#aaa', fontSize: 12 }}>A recovery snapshot was found on this device.</div><div style={{ padding: 16, display: 'flex', gap: 8 }}><button className="btn-main" onClick={recoverWorkspace}>Recover session</button><button className="pill" onClick={() => { setRecoveryAvailable(false); safeStorage.set('hye_recovery', null) }}>Discard</button></div></div></div>}
+      {!showPermissionNotice && recoveryAvailable && !workspacePath && <div className="overlay center-modal" style={{ zIndex: 4900 }}><div className="modal-content" style={{ width: 'min(92vw, 460px)' }}><div className="modal-header"><h3>Recover unsaved work?</h3><X size={18} onClick={() => { setRecoveryAvailable(false); recoverySnapshotRef.current = null; safeStorage.set('hye_recovery', null); clearWorkspaceRecovery().catch(() => {}) }}/></div><div style={{ padding: 16, color: '#aaa', fontSize: 12 }}>A recovery snapshot was found on this device.</div><div style={{ padding: 16, display: 'flex', gap: 8 }}><button className="btn-main" onClick={recoverWorkspace}>Recover session</button><button className="pill" onClick={() => { setRecoveryAvailable(false); recoverySnapshotRef.current = null; safeStorage.set('hye_recovery', null); clearWorkspaceRecovery().catch(() => {}) }}>Discard</button></div></div></div>}
 
       {activeOverlay === 'error' && <div className="overlay center-modal" onClick={() => setActiveOverlay(null)}><div className="modal-content" onClick={event => event.stopPropagation()}><div className="modal-header"><h3 style={{ color: '#f85149' }}>{previewErrors.length} Errors</h3><X size={18} onClick={() => setActiveOverlay(null)} /></div><div style={{ padding: 16, overflowY: 'auto' }}>{previewErrors.map((error, index) => <div key={`${error}-${index}`} style={{ marginBottom: 12, padding: 12, background: 'rgba(248,81,73,.1)', borderLeft: '3px solid #f85149', fontSize: 12, color: '#ffa198' }}>{error}</div>)}</div></div></div>}
 

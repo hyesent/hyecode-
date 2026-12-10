@@ -1549,3 +1549,69 @@ input, textarea, select {
   .ai-chat-screen .ai-chat-heading .ai-subtitle { font-size: 9px !important; }
   .ai-chat-screen .ai-chat-topline .ai-close-button { width: 36px !important; min-width: 36px !important; height: 36px !important; min-height: 36px !important; }
 }
+
+/* Hyecode project tree: real hierarchy connectors and file-type previews. */
+.hye-editor-shell .tree-node { position: relative; min-width: 0; padding-right: 6px; }
+.hye-editor-shell .tree-node.drop-target { background: rgba(88,166,255,.16); outline: 1px dashed #58a6ff; outline-offset: -2px; }
+.hye-editor-shell .tree-guides { align-self: stretch; display: flex; flex: 0 0 auto; }
+.hye-editor-shell .tree-guides i { position: relative; display: block; width: 13px; height: 100%; flex: 0 0 13px; }
+.hye-editor-shell .tree-guides i::before { content: ''; position: absolute; left: 6px; top: 0; bottom: 0; border-left: 1px solid #343b46; }
+.hye-editor-shell .tree-guides i.guide-last::before { bottom: 50%; }
+.hye-editor-shell .tree-guides i.guide-last::after { content: ''; position: absolute; left: 6px; top: 50%; width: 7px; border-top: 1px solid #343b46; }
+.hye-editor-shell .tree-node[draggable="true"] { cursor: grab; }
+.hye-editor-shell .tree-node[draggable="true"]:active { cursor: grabbing; }
+
+/* In-app coding keyboard. It is intentionally separate from Android/Gboard. */
+.hye-editor-shell .coding-keyboard { flex: 0 0 auto; width: 100%; max-height: 47dvh; overflow-y: auto; padding: 5px 5px max(7px, env(safe-area-inset-bottom, 0px)); background: #20242a; border-top: 1px solid #3a414a; box-shadow: 0 -10px 28px rgba(0,0,0,.35); z-index: 25; touch-action: manipulation; }
+.hye-editor-shell .coding-keyboard-tools, .hye-editor-shell .coding-suggestions, .hye-editor-shell .coding-symbol-strip { display: flex; align-items: center; gap: 5px; overflow-x: auto; white-space: nowrap; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.hye-editor-shell .coding-keyboard-tools::-webkit-scrollbar, .hye-editor-shell .coding-suggestions::-webkit-scrollbar, .hye-editor-shell .coding-symbol-strip::-webkit-scrollbar { display: none; }
+.hye-editor-shell .coding-keyboard-tools { min-height: 34px; padding: 1px 2px 5px; }
+.hye-editor-shell .coding-keyboard-tools button { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; min-width: 34px; height: 30px; padding: 0 8px; border: 1px solid #424a55; border-radius: 8px; color: #d8dee8; background: #303640; font-size: 12px; }
+.hye-editor-shell .coding-keyboard-tools button.keyboard-collapse-pill { margin-left: auto; height: 28px; border-radius: 999px; padding: 0 12px; background: #343b45; border-color: #687381; color: #f1f4f8; font-size: 10px; font-weight: 700; }
+.hye-editor-shell .coding-suggestions { min-height: 31px; gap: 7px; padding: 2px 3px 6px; border-bottom: 1px solid #3a414a; }
+.hye-editor-shell .coding-suggestions .suggestion-label { flex: 0 0 auto; color: #79b8ff; font-size: 8px; letter-spacing: .08em; }
+.hye-editor-shell .coding-suggestions button { flex: 0 0 auto; border: 0; background: transparent; color: #e4eaf2; font-size: 11px; padding: 4px 7px; border-radius: 7px; }
+.hye-editor-shell .coding-suggestions button:active { background: #404956; }
+.hye-editor-shell .coding-symbol-strip { min-height: 38px; padding: 5px 1px 6px; gap: 5px; }
+.hye-editor-shell .coding-symbol-strip button { flex: 0 0 auto; min-width: 34px; height: 29px; border: 1px solid #414954; border-radius: 7px; background: #2d333c; color: #e7edf5; font-size: 13px; font-family: 'JetBrains Mono', monospace; }
+.hye-editor-shell .coding-key-row { display: flex; justify-content: center; gap: 4px; margin: 3px auto; max-width: 760px; }
+.hye-editor-shell .coding-key-row button { position: relative; flex: 1 1 0; min-width: 0; min-height: 39px; border: 0; border-radius: 6px; background: #414852; color: #f5f7fa; box-shadow: 0 1px 0 #171a1f; font-size: 16px; touch-action: manipulation; user-select: none; }
+.hye-editor-shell .coding-key-row button small { position: absolute; top: 2px; right: 4px; color: #b6c0cd; font-size: 8px; line-height: 1; }
+.hye-editor-shell .coding-key-row button.special { flex: 1.25 1 0; background: #343b45; color: #d5deeb; font-size: 13px; }
+.hye-editor-shell .coding-key-row button.space-key { flex: 4 1 0; font-size: 11px; color: #c4ccd6; }
+.hye-editor-shell .coding-key-row button.enter-key { flex: 1.2 1 0; background: #2869bd; color: white; }
+.hye-editor-shell .coding-key-row button:active { background: #596575; transform: translateY(1px); }
+.hye-editor-shell .coding-number-row button { min-height: 43px; }
+.hye-editor-shell .media-workspace, .hye-editor-shell .svg-preview-workspace { width: 100%; height: 100%; min-height: 0; display: flex; flex-direction: column; background: #050607; }
+.hye-editor-shell .media-workspace-head { flex: 0 0 auto; display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 38px; padding: 8px 12px; border-bottom: 1px solid #222a33; color: #e5eaf1; font-size: 11px; }
+.hye-editor-shell .media-workspace-head span { display: flex; align-items: center; gap: 7px; min-width: 0; overflow-wrap: anywhere; }
+.hye-editor-shell .media-workspace-head small { color: #778392; font-size: 8px; text-align: right; }
+.hye-editor-shell .media-image-stage, .hye-editor-shell .svg-preview-stage, .hye-editor-shell .media-video-stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 14px; overflow: auto; background-color: #0a0d11; background-image: linear-gradient(45deg,#131820 25%,transparent 25%),linear-gradient(-45deg,#131820 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#131820 75%),linear-gradient(-45deg,transparent 75%,#131820 75%); background-size: 22px 22px; background-position: 0 0,0 11px,11px -11px,-11px 0; }
+.hye-editor-shell .media-image-stage img, .hye-editor-shell .svg-preview-stage img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.hye-editor-shell .media-video-stage video { max-width: 100%; max-height: 100%; }
+.hye-editor-shell .media-player-card { margin: auto; width: min(92%, 520px); display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 24px; border: 1px solid #303844; border-radius: 16px; background: #151a21; color: #d8e1ed; }
+.hye-editor-shell .media-player-card audio { width: 100%; }
+.hye-editor-shell .media-pdf-stage { flex: 1; width: 100%; min-height: 0; border: 0; background: #171a1e; }
+.hye-editor-shell .media-unavailable { margin: auto; padding: 24px; text-align: center; color: #b8c1cc; font-size: 12px; }
+.hye-editor-shell .svg-preview-stage { background: #f2f3f5; background-image: none; }
+.hye-editor-shell .svg-preview-stage img { width: 100%; height: 100%; }
+@media (max-width: 480px) {
+  .hye-editor-shell .coding-keyboard { padding-left: 3px; padding-right: 3px; }
+  .hye-editor-shell .coding-key-row { gap: 3px; }
+  .hye-editor-shell .coding-key-row button { min-height: 37px; font-size: 15px; }
+  .hye-editor-shell .coding-keyboard-tools button.keyboard-collapse-pill { padding: 0 10px; }
+}
+.hye-editor-shell .tree-temporary-group { padding: 6px 0 8px; border-bottom: 1px solid #242b34; margin-bottom: 5px; }
+.hye-editor-shell .tree-group-label { padding: 6px 12px; color: #79b8ff; font-size: 9px; font-weight: 800; letter-spacing: .1em; }
+.hye-editor-shell .tree-node { touch-action: pan-y; }
+.hye-editor-shell .tree-node.drop-target { background: rgba(88,166,255,.18); }
+
+/* Compact Monaco gutter: reclaim space on both sides of the line numbers. */
+.hye-editor-shell .monaco-editor .margin-view-overlays .line-numbers,
+.hye-editor-shell .monaco-editor .margin-view-overlays .line-numbers.active-line-number {
+  padding-left: 2px !important;
+  padding-right: 2px !important;
+}
+.hye-editor-shell .monaco-editor .margin {
+  padding-left: 0 !important;
+}
