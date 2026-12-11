@@ -49,6 +49,9 @@ const mimeForFile = (name = '') => ({
   '.mp3':'audio/mpeg','.wav':'audio/wav','.ogg':'audio/ogg','.oga':'audio/ogg','.m4a':'audio/mp4','.aac':'audio/aac','.flac':'audio/flac','.opus':'audio/opus',
   '.mp4':'video/mp4','.webm':'video/webm','.mov':'video/quicktime','.m4v':'video/mp4','.avi':'video/x-msvideo','.mkv':'video/x-matroska','.pdf':'application/pdf','.zip':'application/zip','.gz':'application/gzip','.7z':'application/x-7z-compressed','.rar':'application/vnd.rar','.tar':'application/x-tar'
 }[extensionOf(name)] || 'application/octet-stream')
+
+const LAZY_WORKSPACE_DIRS = new Set(['node_modules', 'vendor', 'dist', 'build', '.next', '.nuxt', '.expo', '.gradle', '.idea', '.dart_tool', 'pods', 'coverage', 'target', '.turbo', '.cache'])
+const BINARY_WORKSPACE_EXTS = new Set(['.png','.jpg','.jpeg','.gif','.webp','.avif','.ico','.bmp','.tif','.tiff','.mp3','.wav','.ogg','.oga','.m4a','.aac','.flac','.opus','.mp4','.webm','.mov','.m4v','.avi','.mkv','.pdf','.zip','.gz','.7z','.rar','.tar','.exe','.dll','.so','.class','.jar','.pyc','.wasm','.woff','.woff2','.ttf','.otf','.eot','.sqlite','.db','.bin','.apk','.aab'])
 const FileTypeIcon = ({ name, mimeType = '', size = 14 }) => {
   const kind = mediaKindForFile(name, mimeType)
   const ext = extensionOf(name)
@@ -101,6 +104,36 @@ const clearWorkspaceRecovery = async () => {
   return new Promise((resolve, reject) => { const tx = db.transaction('snapshots', 'readwrite'); tx.objectStore('snapshots').delete('latest'); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error || new Error('Recovery snapshot could not be cleared')) })
 }
 const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`
+
+// Android folder-picker and older saved workspace paths can arrive as /ProjectName
+// or ProjectName. Treat those as children of the primary shared-storage root.
+const normalizeWorkspacePath = value => {
+  const raw = String(value ?? '').trim().replace(/\\/g, '/').replace(/\/+$/, '')
+  if (!raw || !Capacitor.isNativePlatform()) return raw
+  if (/^file:\/\//i.test(raw)) { const value = raw.replace(/^file:\/\//i, ''); try { return decodeURIComponent(value.startsWith('/') ? value : `/${value}`) } catch { return value.startsWith('/') ? value : `/${value}` } }
+  const storageRoot = '/storage/emulated/0'
+  if (raw === 'primary:') return storageRoot
+  if (raw.startsWith('primary:')) return `${storageRoot}/${raw.slice('primary:'.length).replace(/^\/+/, '')}`.replace(/\/+$/, '')
+  if (raw === '/sdcard') return storageRoot
+  if (raw.startsWith('/sdcard/')) return `${storageRoot}/${raw.slice('/sdcard/'.length)}`
+  if (raw === storageRoot || raw.startsWith(`${storageRoot}/`)) return raw
+  if (/^\/(storage|mnt|data|system|vendor|product|apex|proc|dev)(?:\/|$)/i.test(raw)) return raw
+  return `${storageRoot}/${raw.replace(/^\/+/, '')}`.replace(/\/+$/, '')
+}
+// On Android 11+, Capacitor's Directory.ExternalStorage is not supported.
+// Explicit file:// paths are supported by the Filesystem plugin and work with
+// the app's All files access permission. Keep the Directory fallback for web.
+const asFileUri = value => {
+  const path = String(value ?? '').replace(/\\/g, '/')
+  if (/^file:\/\//i.test(path)) return path
+  return `file://${path.split('/').map(segment => encodeURIComponent(segment)).join('/')}`
+}
+const workspacePathOptions = path => Capacitor.isNativePlatform()
+  ? { path: asFileUri(path) }
+  : { path, directory: Directory.ExternalStorage }
+const workspaceRenameOptions = (from, to) => Capacitor.isNativePlatform()
+  ? { from: asFileUri(from), to: asFileUri(to) }
+  : { from, to, directory: Directory.ExternalStorage }
 const languageForFile = (name = '') => {
   const lower = name.toLowerCase(); const ext = lower.includes('.') ? `.${lower.split('.').pop()}` : lower
   const map = {'.js':'javascript','.jsx':'javascript','.mjs':'javascript','.cjs':'javascript','.ts':'typescript','.tsx':'typescript','.mts':'typescript','.cts':'typescript','.html':'html','.htm':'html','.css':'css','.scss':'scss','.sass':'scss','.less':'less','.json':'json','.jsonc':'json','.md':'markdown','.mdx':'markdown','.xml':'xml','.svg':'xml','.yaml':'yaml','.yml':'yaml','.toml':'ini','.py':'python','.pyw':'python','.java':'java','.kt':'kotlin','.kts':'kotlin','.c':'c','.h':'c','.cc':'cpp','.cpp':'cpp','.cxx':'cpp','.hpp':'cpp','.cs':'csharp','.go':'go','.rs':'rust','.php':'php','.rb':'ruby','.swift':'swift','.dart':'dart','.sql':'sql','.sh':'shell','.bash':'shell','.zsh':'shell','.ps1':'powershell','.bat':'bat','.cmd':'bat','.lua':'lua','.r':'r','.ex':'elixir','.exs':'elixir','.erl':'erlang','.clj':'clojure','.scala':'scala','.groovy':'groovy','.gradle':'groovy','.vue':'html','.svelte':'html','.astro':'html','.graphql':'graphql','.gql':'graphql','.proto':'protobuf','.tf':'hcl','.hcl':'hcl','.sol':'sol','.dockerfile':'dockerfile','.makefile':'makefile','.mk':'makefile','.dockerfile':'dockerfile'}
@@ -348,6 +381,11 @@ const HyeEditorCore = () => {
   const monacoRef = useRef(null)
   const intelliSenseRef = useRef(null)
   const filesRef = useRef(files)
+  const workspaceScanGenerationRef = useRef(0)
+  const scannedWorkspaceDirectoriesRef = useRef(new Set())
+  const loadingWorkspaceDirectoriesRef = useRef(new Set())
+  const workspaceTextLoadPromiseRef = useRef(null)
+  const workspaceDirectoryIndexPromiseRef = useRef(null)
   const iframeRef = useRef(null)
   const typingTimeoutRef = useRef(null)
   const previewSessionRef = useRef('')
@@ -529,67 +567,103 @@ const HyeEditorCore = () => {
   }
 
   const loadWorkspace = async (path) => {
-    const cleanPath = path.trim().replace(/\\/g, '/').replace(/\/+$/, '')
-    if (!cleanPath) { setStatus('Choose a folder path first'); return }
+    let cleanPath
+    try { cleanPath = normalizeWorkspacePath(path) }
+    catch (error) { setStatus(`Invalid workspace path: ${error?.message || error}`); return false }
+    if (!cleanPath) { setStatus('Choose a folder path first'); return false }
+    if (cleanPath.startsWith('content://')) {
+      setStatus('This folder provider returned a document URI instead of a filesystem path. Choose a folder under Internal storage.');
+      return false
+    }
     setStatus('Opening workspace…')
     const scanWarnings = []
     const normalizePath = value => (value || '').replace(/\\/g, '/').replace(/\/+$/, '')
-    const binaryExtensions = new Set([
-      '.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.ico', '.bmp', '.tif', '.tiff',
-      '.mp3', '.wav', '.ogg', '.oga', '.m4a', '.aac', '.flac', '.opus', '.mp4', '.webm', '.mov', '.m4v', '.avi', '.mkv', '.pdf', '.zip', '.gz', '.7z',
-      '.rar', '.tar', '.exe', '.dll', '.so', '.class', '.jar', '.pyc', '.wasm', '.woff',
-      '.woff2', '.ttf', '.otf', '.eot', '.sqlite', '.db', '.bin', '.apk', '.aab'
-    ])
-    const scan = async (currentPath, visited = new Set()) => {
-      const normalizedCurrent = normalizePath(currentPath)
-      if (visited.has(normalizedCurrent)) return []
-      visited.add(normalizedCurrent)
-      let listing
-      try {
-        listing = await Filesystem.readdir({ path: normalizedCurrent, directory: Directory.ExternalStorage })
-      } catch (error) {
-        scanWarnings.push(`Could not read folder ${normalizedCurrent}: ${error?.message || 'access denied'}`)
-        addDebugEntry('warn', `Could not read folder ${normalizedCurrent}: ${error?.message || error}`)
-        return []
-      }
-      const result = []
-      const entries = [...(listing?.files || [])].sort((a, b) => {
-        const aDir = a.type === 'directory' ? 0 : 1
-        const bDir = b.type === 'directory' ? 0 : 1
-        return aDir - bDir || String(a.name).localeCompare(String(b.name))
-      })
-      for (const entry of entries) {
-        if (!entry?.name || entry.name === '.' || entry.name === '..' || entry.name === '.git') continue
-        const fullPath = `${normalizedCurrent}/${entry.name}`.replace(/\/{2,}/g, '/')
-        if (entry.type === 'directory') {
-          result.push({ id: `dir-${uid()}`, name: entry.name, path: fullPath, type: 'directory', content: '', unreadable: false })
-          result.push(...await scan(fullPath, visited))
-          continue
-        }
-        const lowerName = entry.name.toLowerCase()
-        const dot = lowerName.lastIndexOf('.')
-        const extension = dot >= 0 ? lowerName.slice(dot) : ''
-        const isKnownBinary = binaryExtensions.has(extension)
-        let content = ''
-        let unreadable = false
-        let binary = isKnownBinary
-        if (!isKnownBinary) {
-          try {
-            const readResult = await Filesystem.readFile({ path: fullPath, directory: Directory.ExternalStorage, encoding: Encoding.UTF8 })
-            content = typeof readResult?.data === 'string' ? readResult.data : ''
-            if (content.includes('\u0000')) { content = ''; binary = true }
-          } catch (error) {
-            unreadable = true
-            scanWarnings.push(`Could not read file ${fullPath}: ${error?.message || 'read failed'}`)
-            addDebugEntry('warn', `Could not read file ${fullPath}: ${error?.message || error}`)
+    const generation = ++workspaceScanGenerationRef.current
+    scannedWorkspaceDirectoriesRef.current = new Set()
+    loadingWorkspaceDirectoriesRef.current = new Set()
+    workspaceTextLoadPromiseRef.current = null
+    workspaceDirectoryIndexPromiseRef.current = null
+
+    // Index the root and its immediate folders only. Deeper folders are read
+    // when expanded, keeping project startup responsive on large workspaces.
+    const scan = async () => {
+      const loaded = []
+      const queue = [cleanPath]
+      const visited = new Set()
+      let nextDirectory = 0
+      let activeScans = 0
+      let rootError = null
+
+      await new Promise(resolve => {
+        let finished = false
+        const finishIfDone = () => {
+          if (!finished && activeScans === 0 && nextDirectory >= queue.length) {
+            finished = true
+            resolve()
           }
         }
-        result.push({ id: uid(), name: entry.name, path: fullPath, type: 'file', content, dirty: false, binary, unreadable, mediaKind: mediaKindForFile(entry.name), mimeType: mimeForFile(entry.name) })
-      }
-      return result
+        const pump = () => {
+          while (activeScans < 5 && nextDirectory < queue.length) {
+            const currentPath = queue[nextDirectory++]
+            const normalizedCurrent = normalizePath(currentPath)
+            if (visited.has(normalizedCurrent)) continue
+            visited.add(normalizedCurrent)
+            activeScans += 1
+            ;(async () => {
+              try {
+                const listing = await Filesystem.readdir(workspacePathOptions(normalizedCurrent))
+                const entries = [...(listing?.files || [])].sort((a, b) => {
+                  const aDir = a.type === 'directory' ? 0 : 1
+                  const bDir = b.type === 'directory' ? 0 : 1
+                  return aDir - bDir || String(a.name).localeCompare(String(b.name))
+                })
+                for (const entry of entries) {
+                  if (!entry?.name || entry.name === '.' || entry.name === '..' || entry.name === '.git') continue
+                  const fullPath = `${normalizedCurrent}/${entry.name}`.replace(/\/{2,}/g, '/')
+                  if (entry.type === 'directory') {
+                    loaded.push({ id: `dir-${uid()}`, name: entry.name, path: fullPath, type: 'directory', content: '', unreadable: false })
+                    if (normalizedCurrent === normalizePath(cleanPath) && !LAZY_WORKSPACE_DIRS.has(String(entry.name).toLowerCase())) queue.push(fullPath)
+                    continue
+                  }
+                  const lowerName = entry.name.toLowerCase()
+                  const dot = lowerName.lastIndexOf('.')
+                  const extension = dot >= 0 ? lowerName.slice(dot) : ''
+                  const binary = BINARY_WORKSPACE_EXTS.has(extension)
+                  loaded.push({
+                    id: uid(), name: entry.name, path: fullPath, type: 'file',
+                    content: '', contentLoaded: binary, dirty: false, binary,
+                    unreadable: false, mediaKind: mediaKindForFile(entry.name), mimeType: mimeForFile(entry.name)
+                  })
+                }
+              } catch (error) {
+                const warning = `Could not read folder ${normalizedCurrent}: ${error?.message || 'access denied'}`
+                if (generation === workspaceScanGenerationRef.current) {
+                  scanWarnings.push(warning)
+                  addDebugEntry('warn', warning)
+                }
+                if (normalizedCurrent === cleanPath) rootError = new Error(warning)
+                else visited.delete(normalizedCurrent)
+              } finally {
+                activeScans -= 1
+                pump()
+                finishIfDone()
+              }
+            })()
+          }
+          finishIfDone()
+        }
+        pump()
+      })
+      if (rootError) throw rootError
+      return { loaded, visited }
     }
+
     try {
-      const loaded = await scan(cleanPath)
+      const scanResult = await scan()
+      if (generation !== workspaceScanGenerationRef.current) return false
+      const loaded = scanResult.loaded
+      scannedWorkspaceDirectoriesRef.current = new Set(scanResult.visited)
+      loaded.sort((a, b) => a.path.localeCompare(b.path))
       // Temporary/external files are independent workspaces and must survive project switching.
       const retainedTemporary = filesRef.current.filter(file => file.temporary)
       const combined = [...loaded, ...retainedTemporary]
@@ -599,13 +673,11 @@ const HyeEditorCore = () => {
       setActiveId(firstFile?.id || retainedTemporary[0]?.id || null)
       setOpenFiles(firstFile ? [firstFile.id, ...retainedTemporary.map(file => file.id)] : retainedTemporary.map(file => file.id))
       setWorkspacePath(cleanPath)
+      setProjectInput(cleanPath)
       setSelectedFolder(cleanPath)
       const normalizedRoot = normalizePath(cleanPath)
-      // Expand every discovered directory so nested files and empty folders are visible immediately.
+      // Keep the initial tree shallow. Nested folders are indexed when the user expands them.
       const autoExpand = new Set(['', normalizedRoot])
-      loaded.forEach(item => {
-        if (item.type === 'directory') autoExpand.add(normalizePath(item.path))
-      })
       setExpandedFolders(autoExpand)
       const newHistory = [cleanPath, ...projectHistory.filter(item => item !== cleanPath)].slice(0, 5)
       setProjectHistory(newHistory)
@@ -614,13 +686,64 @@ const HyeEditorCore = () => {
       const fileCount = loaded.filter(item => item.type === 'file').length
       const folderCount = loaded.filter(item => item.type === 'directory').length
       setStatus(scanWarnings.length
-        ? `Workspace loaded · ${fileCount} files · ${folderCount} folders · ${scanWarnings.length} warning(s)`
-        : `Workspace ready · ${fileCount} files · ${folderCount} folders`)
+        ? `Workspace opened · ${fileCount} files indexed · ${folderCount} folders · ${scanWarnings.length} warning(s)`
+        : `Workspace opened · ${fileCount} files indexed · ${folderCount} folders`)
+      if (firstFile) void openWorkspaceFile(firstFile)
       return true
     } catch (error) {
       setStatus(`Workspace error: ${error.message || 'Unable to read this path'}`)
       addDebugEntry('error', `Workspace could not be opened: ${error.message || error}`)
       return false
+    }
+  }
+
+
+  const ensureWorkspaceFolderLoaded = async folderPath => {
+    const normalizedFolder = String(folderPath || '').replace(/\\/g, '/').replace(/\/+$/, '')
+    if (!normalizedFolder || scannedWorkspaceDirectoriesRef.current.has(normalizedFolder) || loadingWorkspaceDirectoriesRef.current.has(normalizedFolder)) return
+    const generation = workspaceScanGenerationRef.current
+    loadingWorkspaceDirectoriesRef.current.add(normalizedFolder)
+    try {
+      const listing = await Filesystem.readdir(workspacePathOptions(normalizedFolder))
+      if (generation !== workspaceScanGenerationRef.current) return
+      const entries = [...(listing?.files || [])].sort((a, b) => {
+        const aDir = a.type === 'directory' ? 0 : 1
+        const bDir = b.type === 'directory' ? 0 : 1
+        return aDir - bDir || String(a.name).localeCompare(String(b.name))
+      })
+      const existingPaths = new Set(filesRef.current.map(file => String(file.path || '').replace(/\\/g, '/').replace(/\/+$/, '')))
+      const additions = []
+      for (const entry of entries) {
+        if (!entry?.name || entry.name === '.' || entry.name === '..' || entry.name === '.git') continue
+        const fullPath = `${normalizedFolder}/${entry.name}`.replace(/\/{2,}/g, '/')
+        if (existingPaths.has(fullPath)) continue
+        if (entry.type === 'directory') {
+          additions.push({ id: `dir-${uid()}`, name: entry.name, path: fullPath, type: 'directory', content: '', unreadable: false })
+        } else {
+          const extension = extensionOf(entry.name)
+          const binary = BINARY_WORKSPACE_EXTS.has(extension)
+          additions.push({
+            id: uid(), name: entry.name, path: fullPath, type: 'file', content: '',
+            contentLoaded: binary, dirty: false, binary, unreadable: false,
+            mediaKind: mediaKindForFile(entry.name), mimeType: mimeForFile(entry.name)
+          })
+        }
+      }
+      const current = filesRef.current
+      const latestPaths = new Set(current.map(file => String(file.path || '').replace(/\\/g, '/').replace(/\/+$/, '')))
+      const uniqueAdditions = additions.filter(file => !latestPaths.has(String(file.path || '').replace(/\\/g, '/').replace(/\/+$/, '')))
+      const updated = [...current, ...uniqueAdditions]
+      filesRef.current = updated
+      setFiles(updated)
+      scannedWorkspaceDirectoriesRef.current.add(normalizedFolder)
+      if (additions.length) setStatus(`Loaded ${additions.length} items from ${normalizedFolder.split('/').pop() || 'folder'}`)
+    } catch (error) {
+      if (generation === workspaceScanGenerationRef.current) {
+        setStatus(`Could not read folder ${normalizedFolder}: ${error?.message || 'access denied'}`)
+        addDebugEntry('warn', `Folder expansion failed for ${normalizedFolder}: ${error?.message || error}`)
+      }
+    } finally {
+      if (generation === workspaceScanGenerationRef.current) loadingWorkspaceDirectoriesRef.current.delete(normalizedFolder)
     }
   }
 
@@ -633,12 +756,13 @@ const HyeEditorCore = () => {
     try {
       const result = await ProjectFolder.pickFolder()
       if (result?.path) {
-        setProjectInput(result.path)
-        await loadWorkspace(result.path)
+        const selectedPath = normalizeWorkspacePath(result.path)
+        setProjectInput(selectedPath)
+        await loadWorkspace(selectedPath)
       }
     } catch (error) {
-      const message = error?.message || ''
-      if (!/cancel|canceled|cancelled/i.test(message)) setStatus('Could not open that folder. Try choosing a folder in shared device storage.')
+      const message = error?.message || 'Folder selection failed.'
+      if (!/cancel|canceled|cancelled/i.test(message)) setStatus(`Could not open the selected folder: ${message}`)
     }
   }
 
@@ -746,20 +870,189 @@ const HyeEditorCore = () => {
   }
   const openWorkspaceFile = async item => {
     if (!item || item.type !== 'file') return
-    if (item.binary && !item.mediaDataUrl && !item.temporary) {
+    if (item.unreadable) { setStatus(`Cannot read ${item.name}. Check its storage access and try reopening the project.`); return }
+    let selectedItem = item
+
+    // Load source text only when a file is actually opened. This keeps large
+    // projects from serially reading every source file before the editor appears.
+    if (!selectedItem.binary && selectedItem.contentLoaded === false && !selectedItem.temporary && !selectedItem.externalUri) {
       try {
-        const result = await Filesystem.readFile({ path: item.path, directory: Directory.ExternalStorage })
-        const raw = typeof result?.data === 'string' ? result.data : ''
-        const updated = { ...item, mediaDataUrl: raw ? `data:${item.mimeType || mimeForFile(item.name)};base64,${raw}` : '' }
-        setFiles(previous => previous.map(file => file.id === item.id ? updated : file))
-      } catch (error) { setStatus(`Could not open ${item.name}: ${error.message || 'media read failed'}`); return }
+        const result = await Filesystem.readFile({ ...workspacePathOptions(selectedItem.path), encoding: Encoding.UTF8 })
+        const content = typeof result?.data === 'string' ? result.data : ''
+        selectedItem = content.includes('\u0000')
+          ? { ...selectedItem, content: '', contentLoaded: true, binary: true }
+          : { ...selectedItem, content, contentLoaded: true, unreadable: false }
+        const updatedFiles = filesRef.current.map(file => file.id === selectedItem.id ? selectedItem : file)
+        filesRef.current = updatedFiles
+        setFiles(updatedFiles)
+      } catch (error) {
+        const failedItem = { ...selectedItem, unreadable: true, readError: error?.message || 'read failed' }
+        const updatedFiles = filesRef.current.map(file => file.id === selectedItem.id ? failedItem : file)
+        filesRef.current = updatedFiles
+        setFiles(updatedFiles)
+        setStatus(`Could not read ${selectedItem.name}: ${error?.message || 'file read failed'}`)
+        return
+      }
     }
-    openTab(item.id)
+
+    if (selectedItem.binary && !selectedItem.mediaDataUrl && !selectedItem.temporary) {
+      try {
+        const result = await Filesystem.readFile(workspacePathOptions(selectedItem.path))
+        const raw = typeof result?.data === 'string' ? result.data : ''
+        selectedItem = { ...selectedItem, mediaDataUrl: raw ? `data:${selectedItem.mimeType || mimeForFile(selectedItem.name)};base64,${raw}` : '' }
+        const updatedFiles = filesRef.current.map(file => file.id === selectedItem.id ? selectedItem : file)
+        filesRef.current = updatedFiles
+        setFiles(updatedFiles)
+      } catch (error) { setStatus(`Could not open ${selectedItem.name}: ${error.message || 'media read failed'}`); return }
+    }
+    openTab(selectedItem.id)
     setSvgPreview(false)
-    setSelectedFolder(item.temporary ? selectedFolder : getParentPath(item.path))
+    setSelectedFolder(selectedItem.temporary ? selectedFolder : getParentPath(selectedItem.path))
     setActiveOverlay(null)
     setShowCodingKeyboard(false)
   }
+
+  // Project-wide operations first complete the directory index. Normal project
+  // opening and Explorer navigation read only folders the user expands.
+  const ensureWorkspaceDirectoriesIndexed = async () => {
+    if (workspaceDirectoryIndexPromiseRef.current) return workspaceDirectoryIndexPromiseRef.current
+    const generation = workspaceScanGenerationRef.current
+    const rootPath = workspacePath
+    if (!rootPath) return filesRef.current
+
+    const task = (async () => {
+      setStatus('Indexing folders for project-wide search…')
+      const normalizeEntryPath = value => String(value || '').replace(/\\/g, '/').replace(/\/+$/, '')
+      const knownPaths = new Set(filesRef.current.filter(file => !file.temporary).map(file => normalizeEntryPath(file.path)))
+      const initialFolders = filesRef.current.filter(file => file.type === 'directory' && !file.temporary && !LAZY_WORKSPACE_DIRS.has(String(file.name || '').toLowerCase())).map(file => file.path)
+      const queue = [...new Set([rootPath, ...initialFolders].map(normalizeEntryPath))]
+      const queued = new Set(queue)
+      const newEntries = []
+      let next = 0
+      let active = 0
+      const enqueue = path => {
+        const key = normalizeEntryPath(path)
+        const folderName = key.split('/').pop().toLowerCase()
+        if (!key || queued.has(key) || LAZY_WORKSPACE_DIRS.has(folderName)) return
+        queued.add(key)
+        queue.push(key)
+      }
+      const scanDirectory = async currentPath => {
+        const current = normalizeEntryPath(currentPath)
+        if (!current || scannedWorkspaceDirectoriesRef.current.has(current) || LAZY_WORKSPACE_DIRS.has(current.split('/').pop().toLowerCase())) return
+        scannedWorkspaceDirectoriesRef.current.add(current)
+        try {
+          const listing = await Filesystem.readdir(workspacePathOptions(current))
+          if (generation !== workspaceScanGenerationRef.current) return
+          for (const entry of listing?.files || []) {
+            if (!entry?.name || entry.name === '.' || entry.name === '..' || entry.name === '.git') continue
+            const fullPath = `${current}/${entry.name}`.replace(/\/{2,}/g, '/')
+            const normalizedFullPath = normalizeEntryPath(fullPath)
+            if (entry.type === 'directory') {
+              if (!knownPaths.has(normalizedFullPath)) {
+                knownPaths.add(normalizedFullPath)
+                newEntries.push({ id: `dir-${uid()}`, name: entry.name, path: fullPath, type: 'directory', content: '', unreadable: false })
+              }
+              enqueue(fullPath)
+            } else if (!knownPaths.has(normalizedFullPath)) {
+              knownPaths.add(normalizedFullPath)
+              const lowerName = entry.name.toLowerCase()
+              const dot = lowerName.lastIndexOf('.')
+              const extension = dot >= 0 ? lowerName.slice(dot) : ''
+              const binary = BINARY_WORKSPACE_EXTS.has(extension)
+              newEntries.push({
+                id: uid(), name: entry.name, path: fullPath, type: 'file',
+                content: '', contentLoaded: binary, dirty: false, binary,
+                unreadable: false, mediaKind: mediaKindForFile(entry.name), mimeType: mimeForFile(entry.name)
+              })
+            }
+          }
+        } catch (error) {
+          if (generation !== workspaceScanGenerationRef.current) return
+          scannedWorkspaceDirectoriesRef.current.delete(current)
+          addDebugEntry('warn', `Could not index folder ${current}: ${error?.message || 'access denied'}`)
+        }
+      }
+      await new Promise(resolve => {
+        let done = false
+        const finish = () => {
+          if (!done && active === 0 && next >= queue.length) { done = true; resolve() }
+        }
+        const pump = () => {
+          while (active < 5 && next < queue.length) {
+            const current = queue[next++]
+            active += 1
+            scanDirectory(current).finally(() => { active -= 1; pump(); finish() })
+          }
+          finish()
+        }
+        pump()
+      })
+      if (generation !== workspaceScanGenerationRef.current) return filesRef.current
+      if (newEntries.length) {
+        const currentPaths = new Set(filesRef.current.map(file => normalizeEntryPath(file.path)))
+        const uniqueEntries = newEntries.filter(file => !currentPaths.has(normalizeEntryPath(file.path)))
+        const updated = [...filesRef.current, ...uniqueEntries].sort((a, b) => a.path.localeCompare(b.path))
+        filesRef.current = updated
+        setFiles(updated)
+      }
+      return filesRef.current
+    })()
+
+    workspaceDirectoryIndexPromiseRef.current = task
+    try { return await task }
+    finally { if (workspaceDirectoryIndexPromiseRef.current === task) workspaceDirectoryIndexPromiseRef.current = null }
+  }
+
+  // Search/Replace and Problems explicitly read text only after the full index exists.
+  const ensureWorkspaceTextContentsLoaded = async () => {
+    if (workspaceTextLoadPromiseRef.current) return workspaceTextLoadPromiseRef.current
+    const generation = workspaceScanGenerationRef.current
+    const task = (async () => {
+      await ensureWorkspaceDirectoriesIndexed()
+      if (generation !== workspaceScanGenerationRef.current) return filesRef.current
+      const pending = filesRef.current.filter(file => file.type === 'file' && !file.binary && file.contentLoaded === false && !file.temporary && !file.externalUri && !file.unreadable)
+      setStatus(`Loading text from ${pending.length} project files for search…`)
+      const updates = new Map()
+      let next = 0
+      const worker = async () => {
+        while (next < pending.length) {
+          const file = pending[next++]
+          try {
+            const result = await Filesystem.readFile({ ...workspacePathOptions(file.path), encoding: Encoding.UTF8 })
+            const content = typeof result?.data === 'string' ? result.data : ''
+            updates.set(file.id, content.includes('\u0000')
+              ? { content: '', contentLoaded: true, binary: true }
+              : { content, contentLoaded: true, unreadable: false })
+          } catch (error) {
+            updates.set(file.id, { unreadable: true, readError: error?.message || 'read failed' })
+          }
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(4, pending.length) }, () => worker()))
+      if (generation !== workspaceScanGenerationRef.current) return filesRef.current
+      const updated = filesRef.current.map(file => {
+        const update = updates.get(file.id)
+        if (!update || file.dirty || file.contentLoaded !== false) return file
+        return { ...file, ...update }
+      })
+      filesRef.current = updated
+      setFiles(updated)
+      setStatus(`Project text ready · ${updates.size} files checked`)
+      return updated
+    })()
+
+    workspaceTextLoadPromiseRef.current = task
+    try { return await task }
+    finally { if (workspaceTextLoadPromiseRef.current === task) workspaceTextLoadPromiseRef.current = null }
+  }
+
+  useEffect(() => {
+    if ((activeOverlay === 'search' && globalSearch.trim()) || activeOverlay === 'problems') {
+      void ensureWorkspaceTextContentsLoaded()
+    }
+  }, [activeOverlay, globalSearch])
+
   const openTemporaryMove = item => {
     if (!item?.temporary) return
     setTemporaryTargetId(item.id)
@@ -774,19 +1067,19 @@ const HyeEditorCore = () => {
     if (!Capacitor.isNativePlatform()) { setStatus('Folder selection is available in the Android app. Enter a destination path manually.'); return }
     try {
       const result = await ProjectFolder.pickFolder()
-      if (result?.path) setTemporaryDestination(String(result.path).replace(/\\/g, '/').replace(/\/+$/, ''))
+      if (result?.path) setTemporaryDestination(normalizeWorkspacePath(result.path))
     } catch (error) {
       if (!/cancel|canceled|cancelled/i.test(error?.message || '')) setStatus(`Could not select destination: ${error?.message || 'folder selection failed'}`)
     }
   }
   const createTemporaryProject = async () => {
-    const parent = temporaryDestination.trim().replace(/\\/g, '/').replace(/\/+$/, '')
+    const parent = normalizeWorkspacePath(temporaryDestination)
     const name = temporaryProjectName.trim().replace(/^\/+|\/+$|[\\]/g, '')
     if (!parent || !name || name.includes('/')) { setStatus('Choose a parent folder and enter a valid project folder name.'); return }
     const path = `${parent}/${name}`
     try {
-      try { await Filesystem.stat({ path, directory: Directory.ExternalStorage }); throw new Error('A folder with that name already exists. Choose a different project name.') } catch (checkError) { if (String(checkError?.message || '').includes('already exists')) throw checkError }
-      await Filesystem.mkdir({ path, directory: Directory.ExternalStorage, recursive: true })
+      try { await Filesystem.stat(workspacePathOptions(path)); throw new Error('A folder with that name already exists. Choose a different project name.') } catch (checkError) { if (String(checkError?.message || '').includes('already exists')) throw checkError }
+      await Filesystem.mkdir({ ...workspacePathOptions(path), recursive: true })
       setTemporaryDestination(path)
       setTemporaryProjectPath(path)
       setTemporaryProjectName('')
@@ -797,14 +1090,14 @@ const HyeEditorCore = () => {
     const item = filesRef.current.find(file => file.id === temporaryTargetId) || activeFile
     if (!item?.temporary) return
     const name = temporaryFileName.trim()
-    const folder = temporaryDestination.trim().replace(/\\/g, '/').replace(/\/+$/, '')
+    const folder = normalizeWorkspacePath(temporaryDestination)
     if (!name || name.includes('/') || name.includes('\\') || name === '.' || name === '..') { setStatus('Enter a valid filename without folder separators.'); return }
     if (!folder) { setStatus('Choose or enter a destination folder.'); return }
     const destination = `${folder}/${name}`
     const existingInMemory = filesRef.current.find(file => file.id !== item.id && file.path === destination)
     let destinationExists = Boolean(existingInMemory)
     if (!destinationExists && item.path !== destination) {
-      try { await Filesystem.stat({ path: destination, directory: Directory.ExternalStorage }); destinationExists = true }
+      try { await Filesystem.stat(workspacePathOptions(destination)); destinationExists = true }
       catch { destinationExists = false }
     }
     if (destinationExists && !allowOverwrite) { setTemporaryOverwrite(true); setStatus(`A file already exists at ${destination}. Confirm replacement to continue.`); return }
@@ -816,19 +1109,19 @@ const HyeEditorCore = () => {
         const dataUrl = item.mediaDataUrl || ''
         if (dataUrl.includes(';base64,')) base64 = dataUrl.split(';base64,')[1]
         else if (item.path && !String(item.path).startsWith('temporary://')) {
-          const read = await Filesystem.readFile({ path: item.path, directory: Directory.ExternalStorage })
+          const read = await Filesystem.readFile(workspacePathOptions(item.path))
           base64 = typeof read?.data === 'string' ? read.data : ''
         }
         if (!base64) throw new Error('The temporary binary file has no readable content. The original was kept.')
-        await Filesystem.writeFile({ path: destination, directory: Directory.ExternalStorage, data: base64, recursive: true })
+        await Filesystem.writeFile({ ...workspacePathOptions(destination), data: base64, recursive: true })
         data = item.mediaDataUrl || `data:${item.mimeType || mimeForFile(name)};base64,${base64}`
       } else {
-        await Filesystem.writeFile({ path: destination, directory: Directory.ExternalStorage, data, encoding: Encoding.UTF8, recursive: true })
+        await Filesystem.writeFile({ ...workspacePathOptions(destination), data, encoding: Encoding.UTF8, recursive: true })
       }
       // The destination is now safely written. Only now may the old persisted copy be removed.
       let cleanupWarning = ''
       if (item.path && !String(item.path).startsWith('temporary://') && item.path !== destination) {
-        try { await Filesystem.deleteFile({ path: item.path, directory: Directory.ExternalStorage }) }
+        try { await Filesystem.deleteFile(workspacePathOptions(item.path)) }
         catch (error) { cleanupWarning = ` Destination is safe, but the old copy could not be removed (${error?.message || 'cleanup failed'}).` }
       }
       const root = String(workspacePath || '').replace(/\\/g, '/').replace(/\/+$/, '')
@@ -898,7 +1191,7 @@ const HyeEditorCore = () => {
     const newPath = `${target}/${item.name}`
     if (filesRef.current.some(file => file.id !== item.id && file.path === newPath)) { setStatus(`A file or folder named ${item.name} already exists there`); return }
     try {
-      await Filesystem.rename({ from: item.path, to: newPath, directory: Directory.ExternalStorage })
+      await Filesystem.rename(workspaceRenameOptions(item.path, newPath))
       setFiles(previous => previous.map(file => file.id === item.id ? { ...file, path: newPath } : file.path.startsWith(sourcePrefix) ? { ...file, path: file.path.replace(source, newPath) } : file))
       setSelectedFolder(target)
       setExpandedFolders(previous => new Set([...previous, target]))
@@ -1248,7 +1541,7 @@ const HyeEditorCore = () => {
 
   const cloneGitHubRepo = async (repo) => {
     if (!repo || (!githubToken && !Capacitor.isNativePlatform())) return
-    const parent = clonePath.trim().replace(/\/+$/, '')
+    const parent = normalizeWorkspacePath(clonePath.trim().replace(/\/+$/, ''))
     if (!parent) { setStatus('Choose a destination path first'); return }
     const rootPath = `${parent}/${repo.name}`
     setGithubBusy(true); setStatus(`Cloning ${repo.full_name} with Git history…`)
@@ -1271,7 +1564,7 @@ const HyeEditorCore = () => {
           if (/(^|\/)(node_modules|\.git|dist|build|\.next|vendor)\//.test(relative)) continue
           const content = await entry.async('uint8array')
           const path = `${rootPath}/${relative}`
-          await Filesystem.writeFile({ path, directory: Directory.ExternalStorage, data: await bytesToBase64(content), recursive: true })
+          await Filesystem.writeFile({ ...workspacePathOptions(path), data: await bytesToBase64(content), recursive: true })
           written++
         }
         await loadWorkspace(rootPath)
@@ -1469,7 +1762,7 @@ const HyeEditorCore = () => {
       }
       for (const file of workspaceDirty) {
         if (!workspacePath) continue
-        await Filesystem.writeFile({ path: file.path, directory: Directory.ExternalStorage, data: file.content, encoding: Encoding.UTF8, recursive: true })
+        await Filesystem.writeFile({ ...workspacePathOptions(file.path), data: file.content, encoding: Encoding.UTF8, recursive: true })
       }
       const savedIds = new Set([...externalDirty.map(file => file.id), ...(workspacePath ? workspaceDirty.map(file => file.id) : [])])
       setFiles(previous => previous.map(file => savedIds.has(file.id) ? { ...file, dirty: false } : file))
@@ -1494,13 +1787,26 @@ const HyeEditorCore = () => {
       if (!snapshot) snapshot = safeStorage.get('hye_recovery', null)
     }
     if (!snapshot?.files?.length) { setRecoveryAvailable(false); setStatus('No recovery snapshot is available'); return }
-    filesRef.current = snapshot.files
-    setFiles(snapshot.files)
-    setWorkspacePath(snapshot.workspacePath || '')
+    const previousRoot = String(snapshot.workspacePath || '').replace(/\\/g, '/').replace(/\/+$/, '')
+    const recoveredRoot = normalizeWorkspacePath(previousRoot)
+    const recoveredFiles = snapshot.files.map(file => {
+      if (!file.path || file.temporary || file.externalUri || String(file.path).startsWith('temporary://')) return file
+      const normalizedFilePath = normalizeWorkspacePath(file.path)
+      return normalizedFilePath === file.path ? file : { ...file, path: normalizedFilePath }
+    })
+    filesRef.current = recoveredFiles
+    setFiles(recoveredFiles)
+    setWorkspacePath(recoveredRoot)
+    setProjectInput(recoveredRoot)
     setOpenFiles(snapshot.openFiles || [])
     setActiveId(snapshot.activeId || snapshot.openFiles?.[0] || null)
-    setSelectedFolder(snapshot.workspacePath || '')
-    setExpandedFolders(new Set(['', snapshot.workspacePath || '', ...snapshot.files.filter(file => file.type === 'directory').map(file => file.path)]))
+    setSelectedFolder(recoveredRoot)
+    workspaceScanGenerationRef.current += 1
+    workspaceTextLoadPromiseRef.current = null
+    workspaceDirectoryIndexPromiseRef.current = null
+    scannedWorkspaceDirectoriesRef.current = new Set(['', recoveredRoot])
+    loadingWorkspaceDirectoriesRef.current = new Set()
+    setExpandedFolders(new Set(['', recoveredRoot]))
     setActiveOverlay(null)
     setRecoveryAvailable(false)
     setStatus('Recovered local editing session. Save to write changes.')
@@ -1581,19 +1887,22 @@ const HyeEditorCore = () => {
     return results
   })()
 
-  const replaceAcrossProject = () => {
+  const replaceAcrossProject = async () => {
     if (!globalSearch) return
-    const needle = globalCaseSensitive ? globalSearch : globalSearch.toLowerCase()
+    await ensureWorkspaceTextContentsLoaded()
+    const currentFiles = filesRef.current
     let changed = 0
-    setFiles(previous => previous.map(file => {
-      if (file.type !== 'file') return file
+    const updated = currentFiles.map(file => {
+      if (file.type !== 'file' || file.binary || file.unreadable) return file
       const source = file.content || ''
-      let output = source
-      if (globalCaseSensitive) output = source.split(globalSearch).join(globalReplace)
-      else output = source.replace(new RegExp(escapeRegExp(globalSearch), 'gi'), () => globalReplace)
-      if (output !== source) { changed++; return { ...file, content: output, dirty: true } }
+      const output = globalCaseSensitive
+        ? source.split(globalSearch).join(globalReplace)
+        : source.replace(new RegExp(escapeRegExp(globalSearch), 'gi'), () => globalReplace)
+      if (output !== source) { changed++; return { ...file, content: output, contentLoaded: true, dirty: true } }
       return file
-    }))
+    })
+    filesRef.current = updated
+    setFiles(updated)
     setStatus(`Replaced matches in ${changed} file${changed === 1 ? '' : 's'}; save to write changes.`)
   }
 
@@ -1700,15 +2009,15 @@ const HyeEditorCore = () => {
   const saveSharedSelectionInto = async (folderPath, createProject = false) => {
     const content = pendingSharedTextRef.current
     if (typeof content !== 'string') { setStatus('No shared text is waiting to be saved'); setActiveOverlay(null); return }
-    const targetFolder = String(folderPath || '').trim().replace(/\/$/, '')
+    const targetFolder = normalizeWorkspacePath(String(folderPath || '').trim().replace(/\/$/, ''))
     if (!targetFolder) { setStatus('Choose a destination folder'); return }
     const suggestedName = pendingSharedNameRef.current || 'shared-selection.txt'
     const fileName = window.prompt('Name the new file:', suggestedName)?.trim()
     if (!fileName || fileName.includes('/') || fileName.includes('\\')) return
     try {
-      if (createProject) await Filesystem.mkdir({ path: targetFolder, directory: Directory.ExternalStorage, recursive: true })
+      if (createProject) await Filesystem.mkdir({ ...workspacePathOptions(targetFolder), recursive: true })
       const destination = `${targetFolder}/${fileName}`
-      await Filesystem.writeFile({ path: destination, directory: Directory.ExternalStorage, data: content, encoding: Encoding.UTF8, recursive: true })
+      await Filesystem.writeFile({ ...workspacePathOptions(destination), data: content, encoding: Encoding.UTF8, recursive: true })
       if (!createProject && workspacePath && (targetFolder === workspacePath || targetFolder.startsWith(`${workspacePath.replace(/\/$/, '')}/`))) {
         const item = { id: uid(), name: fileName, path: destination, type: 'file', content, dirty: false, binary: false, unreadable: false, mediaKind: mediaKindForFile(fileName), mimeType: mimeForFile(fileName) }
         const updatedFiles = [...filesRef.current.filter(file => file.path !== destination), item]
@@ -1740,7 +2049,7 @@ const HyeEditorCore = () => {
     const separator = mode === 'append' && file.content && !file.content.endsWith('\n') && !content.startsWith('\n') ? '\n' : ''
     const nextContent = mode === 'replace' ? content : `${file.content || ''}${separator}${content}`
     try {
-      await Filesystem.writeFile({ path: file.path, directory: Directory.ExternalStorage, data: nextContent, encoding: Encoding.UTF8, recursive: true })
+      await Filesystem.writeFile({ ...workspacePathOptions(file.path), data: nextContent, encoding: Encoding.UTF8, recursive: true })
       const updated = { ...file, content: nextContent, dirty: false }
       const updatedFiles = filesRef.current.map(item => item.id === file.id ? updated : item)
       filesRef.current = updatedFiles
@@ -1762,8 +2071,8 @@ const HyeEditorCore = () => {
     if (filesRef.current.some(file => file.path === path)) { setStatus(`${name} already exists in this folder`); return }
     const isFolder = newItemType === 'folder'
     try {
-      if (isFolder) await Filesystem.mkdir({ path, directory: Directory.ExternalStorage, recursive: true })
-      else await Filesystem.writeFile({ path, directory: Directory.ExternalStorage, data: '', encoding: Encoding.UTF8, recursive: true })
+      if (isFolder) await Filesystem.mkdir({ ...workspacePathOptions(path), recursive: true })
+      else await Filesystem.writeFile({ ...workspacePathOptions(path), data: '', encoding: Encoding.UTF8, recursive: true })
       const item = { id: isFolder ? `dir-${uid()}` : uid(), name: name.split('/').pop(), path, type: isFolder ? 'directory' : 'file', content: '', dirty: false }
       setFiles(previous => [...previous, item])
       setExpandedFolders(previous => new Set([...previous, parent, path]))
@@ -1790,11 +2099,11 @@ const HyeEditorCore = () => {
             const chunkSize = 0x8000
             for (let offset = 0; offset < bytes.length; offset += chunkSize) binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + chunkSize, bytes.length)))
             const base64 = btoa(binary)
-            await Filesystem.writeFile({ path, directory: Directory.ExternalStorage, data: base64, recursive: true })
+            await Filesystem.writeFile({ ...workspacePathOptions(path), data: base64, recursive: true })
             additions.push({ id: uid(), name: pickedFile.name, path, type: 'file', content: '', dirty: false, binary: true, mediaKind: kind, mimeType: pickedFile.type || mimeForFile(pickedFile.name), mediaDataUrl: `data:${pickedFile.type || mimeForFile(pickedFile.name)};base64,${base64}` })
           } else {
             const content = await pickedFile.text()
-            await Filesystem.writeFile({ path, directory: Directory.ExternalStorage, data: content, encoding: Encoding.UTF8, recursive: true })
+            await Filesystem.writeFile({ ...workspacePathOptions(path), data: content, encoding: Encoding.UTF8, recursive: true })
             additions.push({ id: uid(), name: pickedFile.name, path, type: 'file', content, dirty: false, binary: false, mediaKind: kind, mimeType: pickedFile.type || mimeForFile(pickedFile.name) })
           }
         } catch (error) { addDebugEntry('error', `Could not import ${pickedFile.name}: ${error.message}`) }
@@ -1809,8 +2118,8 @@ const HyeEditorCore = () => {
     if (!item) return
     if (!window.confirm(`Delete ${item.type === 'directory' ? 'folder and contents' : 'file'} “${item.name}”?`)) return
     try {
-      if (item.type === 'directory') await Filesystem.rmdir({ path: item.path, directory: Directory.ExternalStorage, recursive: true })
-      else await Filesystem.deleteFile({ path: item.path, directory: Directory.ExternalStorage })
+      if (item.type === 'directory') await Filesystem.rmdir({ ...workspacePathOptions(item.path), recursive: true })
+      else await Filesystem.deleteFile(workspacePathOptions(item.path))
       const prefix = `${item.path.replace(/\\/g, '/').replace(/\/$/, '')}/`
       const removed = files.filter(file => file.id === item.id || file.path.startsWith(prefix))
       setFiles(previous => previous.filter(file => !removed.some(r => r.id === file.id)))
@@ -1827,7 +2136,7 @@ const HyeEditorCore = () => {
     const nextPath = `${item.path.slice(0, item.path.lastIndexOf('/') + 1)}${nextName}`
     if (filesRef.current.some(file => file.id !== item.id && file.path === nextPath)) { setStatus(`${nextName} already exists in this folder`); return }
     try {
-      await Filesystem.rename({ from: item.path, to: nextPath, directory: Directory.ExternalStorage })
+      await Filesystem.rename(workspaceRenameOptions(item.path, nextPath))
       const oldPrefix = `${item.path.replace(/\\/g, '/').replace(/\/$/, '')}/`; const nextPrefix = `${nextPath.replace(/\\/g, '/').replace(/\/$/, '')}/`
       setFiles(previous => previous.map(file => file.id === item.id ? { ...file, name: nextName, path: nextPath } : file.path.startsWith(oldPrefix) ? { ...file, path: file.path.replace(item.path, nextPath) } : file))
       if (selectedFolder === item.path || selectedFolder.startsWith(oldPrefix)) setSelectedFolder(selectedFolder.replace(item.path, nextPath))
@@ -1889,7 +2198,7 @@ const HyeEditorCore = () => {
       <div key={item.id} data-tree-item-id={item.id} data-tree-directory={item.type === 'directory' ? 'true' : 'false'} data-tree-path={item.path} draggable={!item.temporary} onDragStart={event => { event.dataTransfer.setData('text/hyecode-file-id', item.id); event.dataTransfer.effectAllowed = 'move' }} onDragOver={event => { if (item.type === 'directory') { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setDropTargetId(item.id) } }} onDragLeave={() => setDropTargetId(null)} onDrop={event => { event.preventDefault(); event.stopPropagation(); setDropTargetId(null); const sourceId = event.dataTransfer.getData('text/hyecode-file-id'); const source = files.find(file => file.id === sourceId); if (source && item.type === 'directory') moveItem(source, item.path) }} onTouchStart={event => { if (event.target.closest('button') || item.temporary) return; const touch = event.touches[0]; if (!touch) return; touchDragStartRef.current = { x: touch.clientX, y: touch.clientY }; clearTimeout(touchDragTimerRef.current); touchDragTimerRef.current = window.setTimeout(() => { touchDragRef.current = item; setDropTargetId(item.id); setStatus(`Moving ${item.name} · drop it onto a folder`); }, 480) }} onTouchMove={event => { const touch = event.touches[0]; if (!touch) return; if (!touchDragRef.current) { const start = touchDragStartRef.current; if (start && (Math.abs(touch.clientX - start.x) > 12 || Math.abs(touch.clientY - start.y) > 12)) { clearTimeout(touchDragTimerRef.current); touchDragStartRef.current = null } return } event.preventDefault(); const target = document.elementFromPoint(touch.clientX, touch.clientY)?.closest('[data-tree-directory="true"]'); setDropTargetId(target?.dataset.treeItemId || null) }} onTouchEnd={event => { clearTimeout(touchDragTimerRef.current); touchDragStartRef.current = null; if (!touchDragRef.current) return; const touch = event.changedTouches[0]; const target = touch ? document.elementFromPoint(touch.clientX, touch.clientY)?.closest('[data-tree-directory="true"]') : null; const source = touchDragRef.current; touchDragRef.current = null; setDropTargetId(null); suppressTreeClickRef.current = true; window.setTimeout(() => { suppressTreeClickRef.current = false }, 350); if (target?.dataset.treePath && source.id !== target.dataset.treeItemId) moveItem(source, target.dataset.treePath); else setStatus('Move cancelled · drop onto a destination folder') }} onTouchCancel={() => { clearTimeout(touchDragTimerRef.current); touchDragStartRef.current = null; touchDragRef.current = null; setDropTargetId(null) }} className={`tree-item tree-node ${activeId === item.id ? 'active' : ''} ${dropTargetId === item.id ? 'drop-target' : ''}`} style={{ display: 'flex', alignItems: 'center', gap: 4, paddingLeft: 5, minHeight: 29 }}>
         <span className="tree-guides">{Array.from({length: depth + 1}, (_, index) => <i key={index} className={ancestorLast[index] ? 'guide-last' : ''} />)}</span>
         {item.type === 'directory' ? (
-          <button type="button" aria-label={expandedFolders.has(normalized(item.path)) ? `Collapse ${item.name}` : `Expand ${item.name}`} title="Expand/collapse" className="tree-toggle" style={{ padding: 2, border: 0, background: 'transparent', color: '#ccc' }} onClick={() => { setSelectedFolder(item.path); setExpandedFolders(prev => { const next = new Set(prev); const k = normalized(item.path); next.has(k) ? next.delete(k) : next.add(k); return next; }) }}>
+          <button type="button" aria-label={expandedFolders.has(normalized(item.path)) ? `Collapse ${item.name}` : `Expand ${item.name}`} title="Expand/collapse" className="tree-toggle" style={{ padding: 2, border: 0, background: 'transparent', color: '#ccc' }} onClick={() => { setSelectedFolder(item.path); const key = normalized(item.path); const expanding = !expandedFolders.has(key); setExpandedFolders(prev => { const next = new Set(prev); next.has(key) ? next.delete(key) : next.add(key); return next; }); if (expanding) void ensureWorkspaceFolderLoaded(item.path) }}>
             {expandedFolders.has(normalized(item.path)) ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
           </button>
         ) : <span style={{ width: 17, flexShrink: 0 }} />}
@@ -1898,7 +2207,8 @@ const HyeEditorCore = () => {
           if (suppressTreeClickRef.current) return
           if (item.type === 'directory') { 
             setSelectedFolder(item.path); 
-            setExpandedFolders(prev => new Set([...prev, normalized(item.path)])); 
+            setExpandedFolders(prev => new Set([...prev, normalized(item.path)]));
+            void ensureWorkspaceFolderLoaded(item.path); 
           } else { 
             if (item.unreadable) { setStatus(`Cannot read ${item.name}. Check storage permissions.`); return }
             openWorkspaceFile(item); 
@@ -2091,7 +2401,7 @@ const HyeEditorCore = () => {
 
       {activeOverlay === 'temporaryMove' && <div className="overlay center-modal temporary-move-overlay" onClick={() => { setTemporaryOverwrite(false); setActiveOverlay('tree') }}><section className="modal-content temporary-move-modal" onClick={event => event.stopPropagation()}><header className="modal-header"><div><h3>Move or rename file</h3><small>Keep the current editor tab and its latest content</small></div><button className="icon-button" onClick={() => { setTemporaryOverwrite(false); setActiveOverlay('tree') }}><X size={17}/></button></header><div className="temporary-move-body"><label>File name</label><input value={temporaryFileName} onChange={event => { setTemporaryFileName(event.target.value); setTemporaryOverwrite(false) }} placeholder="example.js"/><label>Destination folder</label><div className="temporary-destination-row"><input value={temporaryDestination} onChange={event => { setTemporaryDestination(event.target.value); setTemporaryOverwrite(false) }} placeholder="/storage/emulated/0/Projects/MyApp"/><button type="button" className="pill" onClick={pickTemporaryDestination}><FolderOpen size={14}/> Browse</button></div>{workspacePath && <button type="button" className="temporary-current-workspace" onClick={() => { setTemporaryDestination(workspacePath); setTemporaryOverwrite(false) }}><FolderTree size={14}/> Move into current Workspace</button>}<div className="temporary-new-project"><label>Create a new project folder here</label><div className="temporary-destination-row"><input value={temporaryProjectName} onChange={event => setTemporaryProjectName(event.target.value)} placeholder="MyNewProject"/><button type="button" className="pill" onClick={createTemporaryProject}><Plus size={13}/> Create</button></div></div>{temporaryOverwrite && <div className="temporary-overwrite-warning"><AlertTriangle size={16}/><span>A file with this name already exists at the destination. Replacing it will overwrite that file’s contents{files.some(file => file.id !== temporaryTargetId && file.path === `${temporaryDestination.trim().replace(/\\/g, '/').replace(/\/+$/, '')}/${temporaryFileName.trim()}` && file.dirty) ? ', including unsaved editor changes' : ''}.</span></div>}<div className="temporary-move-actions"><button type="button" className="pill" onClick={() => { setTemporaryOverwrite(false); setActiveOverlay('tree') }}>Cancel</button><button type="button" className="btn-main" onClick={() => saveTemporaryAs(temporaryOverwrite)}>{temporaryOverwrite ? 'Replace and move' : 'Move file'}</button></div></div></section></div>}
 
-      {activeOverlay === 'rename' && <div className="overlay center-modal" onClick={() => setActiveOverlay(null)}><div className="modal-content" onClick={event => event.stopPropagation()}><div className="modal-header"><h3>Rename Active File</h3><X size={18} onClick={() => setActiveOverlay(null)} /></div><div style={{ padding: 16 }}><input value={newItemName} onChange={event => setNewItemName(event.target.value)} placeholder={activeFile?.name || 'filename.html'} /><button className="btn-main" style={{ marginTop: 12 }} onClick={async () => { if (!activeFile || !newItemName.trim()) return; const nextName = newItemName.trim(); const nextPath = `${activeFile.path.slice(0, activeFile.path.lastIndexOf('/') + 1)}${nextName}`; try { await Filesystem.rename({ from: activeFile.path, to: nextPath, directory: Directory.ExternalStorage }); setFiles(previous => previous.map(file => file.id === activeFile.id ? { ...file, name: nextName, path: nextPath, dirty: false } : file)); setNewItemName(''); setActiveOverlay(null); setStatus(`Renamed to ${nextName}`) } catch (error) { addDebugEntry('error', `Rename failed: ${error.message}`); setStatus(`Rename failed: ${error.message}`) } }}>Rename</button></div></div></div>}
+      {activeOverlay === 'rename' && <div className="overlay center-modal" onClick={() => setActiveOverlay(null)}><div className="modal-content" onClick={event => event.stopPropagation()}><div className="modal-header"><h3>Rename Active File</h3><X size={18} onClick={() => setActiveOverlay(null)} /></div><div style={{ padding: 16 }}><input value={newItemName} onChange={event => setNewItemName(event.target.value)} placeholder={activeFile?.name || 'filename.html'} /><button className="btn-main" style={{ marginTop: 12 }} onClick={async () => { if (!activeFile || !newItemName.trim()) return; const nextName = newItemName.trim(); const nextPath = `${activeFile.path.slice(0, activeFile.path.lastIndexOf('/') + 1)}${nextName}`; try { await Filesystem.rename(workspaceRenameOptions(activeFile.path, nextPath)); setFiles(previous => previous.map(file => file.id === activeFile.id ? { ...file, name: nextName, path: nextPath, dirty: false } : file)); setNewItemName(''); setActiveOverlay(null); setStatus(`Renamed to ${nextName}`) } catch (error) { addDebugEntry('error', `Rename failed: ${error.message}`); setStatus(`Rename failed: ${error.message}`) } }}>Rename</button></div></div></div>}
 
       {activeOverlay === 'aiFixWorking' && <div className="overlay center-modal ai-overlay" onClick={() => { if (!aiBusy) setActiveOverlay(null) }}><div className="modal-content ai-entry-card ai-fix-review-card" onClick={event => event.stopPropagation()}><div className="modal-header"><div><h3>AI FIX</h3><div className="ai-subtitle">{aiBusy ? 'Inspecting the active file…' : 'AI Fix needs attention'}</div></div><button className="icon-button ai-close-button" aria-label="Close AI Fix" onClick={() => { if (!aiBusy) { setActiveOverlay(null); setAiFixMessage('') } }} disabled={aiBusy}><X size={18}/></button></div><div className="ai-fix-working-body">{aiBusy ? <><div className="ai-fix-spinner"/><strong>Working on {activeFile?.name || 'active file'}</strong><p>Your file is being checked. Nothing will be changed until you accept the proposed fix.</p></> : <><strong>Could not finish the fix</strong><p>{aiFixMessage || 'Check your AI configuration and try again.'}</p><div className="ai-fix-review-actions"><button className="pill" onClick={() => { setAiFixMessage(''); setActiveOverlay('aiFixChoice') }}>Try again</button><button className="pill" onClick={() => { setAiFixMessage(''); setActiveOverlay(null) }}>Close</button><button className="pill" onClick={() => { setAiSettingsTab('cloud'); setActiveOverlay('aiSettings') }}>AI Settings</button></div></>}</div></div></div>}
 
