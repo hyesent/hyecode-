@@ -19,8 +19,16 @@ public class KeyboardBridgePlugin extends Plugin {
                 if (target == null) target = getActivity().getWindow().getDecorView();
                 InputMethodManager manager = (InputMethodManager) getActivity().getSystemService(Context.INPUT_METHOD_SERVICE);
                 if (manager != null) {
-                    if (show) manager.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT);
-                    else manager.hideSoftInputFromWindow(target.getWindowToken(), InputMethodManager.HIDE_NOT_ALWAYS);
+                    // Zero flags are the cross-version default. HIDE_NOT_ALWAYS has no
+                    // effect on newer Android releases, so do not use that deprecated flag.
+                    if (show) {
+                        manager.showSoftInput(target, 0);
+                    } else {
+                        View decor = getActivity().getWindow().getDecorView();
+                        android.os.IBinder token = target.getWindowToken();
+                        if (token == null) token = decor.getWindowToken();
+                        if (token != null) manager.hideSoftInputFromWindow(token, 0);
+                    }
                 }
                 JSObject result = new JSObject();
                 result.put("visible", show);
