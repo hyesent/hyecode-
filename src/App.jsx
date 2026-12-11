@@ -391,6 +391,33 @@ const HyeEditorCore = () => {
   const previewSessionRef = useRef('')
   const debugEntriesRef = useRef([])
 
+
+  // Keep Monaco's real textarea in the selected keyboard mode. Set this before
+  // changing React state so Android sees inputmode=none before the custom panel renders.
+  const syncEditorInputMode = customKeyboardEnabled => {
+    const input = editorRef.current?.getDomNode?.()?.querySelector?.('textarea.inputarea')
+    if (!input) return
+    input.setAttribute('inputmode', customKeyboardEnabled ? 'none' : 'text')
+    input.setAttribute('enterkeyhint', 'enter')
+    input.setAttribute('autocomplete', 'off')
+    input.setAttribute('autocorrect', 'off')
+    input.setAttribute('autocapitalize', 'off')
+    // virtualkeyboardpolicy is intended for contenteditable elements, not Monaco's textarea.
+    input.removeAttribute('virtualkeyboardpolicy')
+  }
+
+  const setCodingKeyboardVisible = visible => {
+    showCodingKeyboardRef.current = visible
+    syncEditorInputMode(visible)
+    setShowCodingKeyboard(visible)
+  }
+
+  const toggleCodingKeyboard = () => {
+    setCodingKeyboardVisible(!showCodingKeyboardRef.current)
+    setKeyboardMode('abc')
+    setActiveOverlay(null)
+  }
+
   useEffect(() => {
     const splashTimer = window.setTimeout(() => setShowBrandSplash(false), 1450)
     return () => window.clearTimeout(splashTimer)
@@ -424,7 +451,7 @@ const HyeEditorCore = () => {
         setOpenFiles(previous => [id, ...previous])
         setActiveId(id)
         setActiveOverlay(result.kind === 'text' ? 'shareDestination' : null)
-        setShowCodingKeyboard(false)
+        setCodingKeyboardVisible(false)
         setSvgPreview(false)
         setStatus(result.kind === 'text' ? `Received complete selection · ${item.content.length.toLocaleString()} characters` : `Opened ${name} in temporary workspace`)
       } catch (error) {
@@ -457,19 +484,13 @@ const HyeEditorCore = () => {
   useEffect(() => { safeStorage.set('hye_word_wrap', wordWrap) }, [wordWrap])
   useEffect(() => {
     const editor = editorRef.current
-    const input = editor?.getDomNode?.()?.querySelector?.('textarea.inputarea')
-    if (!input) return
-    input.setAttribute('inputmode', showCodingKeyboard ? 'none' : 'text')
-    input.setAttribute('enterkeyhint', 'enter')
-    input.setAttribute('autocomplete', 'off')
-    input.setAttribute('autocorrect', 'off')
-    input.setAttribute('autocapitalize', 'off')
+    syncEditorInputMode(showCodingKeyboard)
     // Do not blur/refocus Monaco here: that races Android's IME and can reopen Gboard.
-    // Suppress the native IME at the actual input element; dismiss it once if it was
-    // already visible when the custom keyboard was enabled.
+    // Hide the native IME only after inputmode=none is applied to Monaco's textarea.
     if (showCodingKeyboard && Capacitor.isNativePlatform()) {
       KeyboardBridge.hide().catch(() => {})
-    } else if (!showCodingKeyboard && Capacitor.isNativePlatform() && editor.hasTextFocus?.()) {
+    } else if (!showCodingKeyboard && Capacitor.isNativePlatform() && editor?.hasTextFocus?.()) {
+      // The custom panel has been removed by this render; restore Android's keyboard.
       KeyboardBridge.show().catch(() => {})
     }
   }, [showCodingKeyboard, activeId])
@@ -552,9 +573,8 @@ const HyeEditorCore = () => {
   }
 
   const handleEditorFocus = () => {
-    // Keep Monaco's hidden input in sync before Android chooses an input method.
-    const input = editorRef.current?.getDomNode?.()?.querySelector?.('textarea.inputarea')
-    if (input) { input.setAttribute('inputmode', showCodingKeyboardRef.current ? 'none' : 'text'); input.setAttribute('virtualkeyboardpolicy', 'manual'); input.setAttribute('autocomplete', 'off'); input.setAttribute('autocorrect', 'off'); input.setAttribute('autocapitalize', 'off') }
+    // Set the mode before Android decides whether to open the system IME.
+    syncEditorInputMode(showCodingKeyboardRef.current)
     if (showCodingKeyboardRef.current && Capacitor.isNativePlatform()) KeyboardBridge.hide().catch(() => {})
     setIsTyping(true)
   }
@@ -909,7 +929,7 @@ const HyeEditorCore = () => {
     setSvgPreview(false)
     setSelectedFolder(selectedItem.temporary ? selectedFolder : getParentPath(selectedItem.path))
     setActiveOverlay(null)
-    setShowCodingKeyboard(false)
+    setCodingKeyboardVisible(false)
   }
 
   // Project-wide operations first complete the directory index. Normal project
@@ -1725,8 +1745,7 @@ const HyeEditorCore = () => {
 
   const handleEditorMount = (editor, monaco) => {
     editorRef.current = editor
-    const editorInput = editor.getDomNode?.()?.querySelector?.('textarea.inputarea')
-    if (editorInput) { editorInput.setAttribute('inputmode', showCodingKeyboardRef.current ? 'none' : 'text'); editorInput.setAttribute('virtualkeyboardpolicy', 'manual'); editorInput.setAttribute('autocomplete', 'off'); editorInput.setAttribute('autocorrect', 'off'); editorInput.setAttribute('autocapitalize', 'off') }
+    syncEditorInputMode(showCodingKeyboardRef.current)
     monacoRef.current = monaco
     monaco.editor.defineTheme('pure-black', {
       base: 'vs-dark', inherit: true,
@@ -1856,7 +1875,7 @@ const HyeEditorCore = () => {
     if (!target) { setStatus(`Source file could not be resolved for this problem: ${problem.fileName || problem.source}`); return }
     openTab(target.id)
     setActiveOverlay(null)
-    setShowCodingKeyboard(false)
+    setCodingKeyboardVisible(false)
     window.setTimeout(() => {
       const model = editorRef.current?.getModel()
       const line = Math.max(1, Number(problem.line) || 1)
@@ -2305,7 +2324,7 @@ const HyeEditorCore = () => {
 
       <div className="action-bar">
         <div className={`pill ${showMinimap ? 'active' : ''}`} onClick={() => setShowMinimap(!showMinimap)}><Menu size={14} /> Minimap</div>
-        <button className={`pill ${showCodingKeyboard ? 'active' : ''}`} onClick={() => { setShowCodingKeyboard(value => !value); setKeyboardMode('abc'); setActiveOverlay(null) }} title="Toggle Hyecode coding keyboard"><Keyboard size={14} /> Keyboard</button>
+        <button className={`pill ${showCodingKeyboard ? 'active' : ''}`} onClick={toggleCodingKeyboard} title="Toggle Hyecode coding keyboard"><Keyboard size={14} /> Keyboard</button>
         <button className="pill" onClick={() => { refreshClipboard(); setActiveOverlay('clipboard') }} title="Hyecode Clipboard"><ClipboardList size={14} /> Clipboard</button>
         {activeFile?.temporary && <span className="pill" title={activeFile.origin || 'Temporary file'}><ExternalLink size={13}/> Temporary workspace</span>}
         {activeFile?.temporary && <button className="pill" onClick={() => openTemporaryMove(activeFile)} title="Move or rename this temporary file"><Move size={14} /> Move / Rename</button>}
@@ -2349,7 +2368,7 @@ const HyeEditorCore = () => {
           <button title="Undo" onClick={() => editorRef.current?.trigger('keyboard','undo',null)}><Undo2 size={16}/></button><button title="Redo" onClick={() => editorRef.current?.trigger('keyboard','redo',null)}><Redo2 size={16}/></button>
           <button title="Copy selection to Hyecode Clipboard" onClick={() => copyCurrentSelection(false)}><Copy size={16}/></button><button title="Cut selection to Hyecode Clipboard" onClick={() => copyCurrentSelection(true)}><ScissorsFallback/></button><button title="Paste from Hyecode Clipboard" onClick={() => pasteInternalClipboard()}><ClipboardList size={16}/></button>
           <button title="Move cursor left" onClick={() => editorRef.current?.trigger('keyboard','cursorLeft',null)}>←</button><button title="Move cursor up" onClick={() => editorRef.current?.trigger('keyboard','cursorUp',null)}>↑</button><button title="Move cursor down" onClick={() => editorRef.current?.trigger('keyboard','cursorDown',null)}>↓</button><button title="Move cursor right" onClick={() => editorRef.current?.trigger('keyboard','cursorRight',null)}>→</button><button title="Select all" onClick={() => editorRef.current?.trigger('keyboard','editor.action.selectAll',null)}>All</button><button title="Indent" onClick={() => editorRef.current?.trigger('keyboard','editor.action.indentLines',null)}>Tab</button><button title="Outdent" onClick={() => editorRef.current?.trigger('keyboard','editor.action.outdentLines',null)}>⇤</button>
-          <button className="keyboard-collapse-pill" onClick={() => setShowCodingKeyboard(false)}><ChevronDown size={14}/> Close keyboard</button>
+          <button className="keyboard-collapse-pill" onClick={() => setCodingKeyboardVisible(false)}><ChevronDown size={14}/> Close keyboard</button>
         </div>
         <div className="coding-suggestions"><span className="suggestion-label">{languageForFile(activeFile.name).toUpperCase()}</span>{getKeyboardSuggestions(activeFile, editorRef.current).map((suggestion, index) => <button key={`${suggestion}-${index}`} onClick={() => insertKeyboardSuggestion(suggestion)}>{suggestion}</button>)}</div>
         <div className="coding-symbol-strip">{(keyboardMode === 'abc' ? ['{ }','( )','[ ]','< >',';','=','=>','==','&&','||','!','?',' :','"',"'",'_','+','-','*','/','%','//','/* */','@','#','$','\\','|','~'] : keyboardMode === 'numbers' ? ['1','2','3','4','5','6','7','8','9','0','@','#','$','%','&','-','/','(',')',':',';','!','?','"',"'",'\\'] : ['~','`','|','•','√','π','÷','×','¢','£','€','¥','^','°','=','{','}','[',']','\\','<','>']).map((symbol,index) => <button key={`${symbol}-${index}`} onClick={() => insertEditorText(symbol === '{ }' ? '{' : symbol === '( )' ? '(' : symbol === '[ ]' ? '[' : symbol === '< >' ? '<' : symbol === '/* */' ? '/**/' : symbol, ['{ }','( )','[ ]','< >'].includes(symbol))}>{symbol}</button>)}</div>
