@@ -16,8 +16,8 @@ import { templates } from './templates.js'
 import { syntaxHelp } from './syntaxHelp.js'
 import { terms } from './terms.js'
 import { registerHyecodeIntelliSense } from './intellisense.js'
-import { getQuickSuggestions } from './suggestions/suggestionEngine.js'
-import GitCenter from './git/GitCenter.jsx'
+import { getQuickSuggestions } from './suggestionEngine.js'
+import GitCenter from './GitCenter.jsx'
 
 const FILE_EXT = ['.js','.jsx','.mjs','.cjs','.ts','.tsx','.mts','.cts','.html','.htm','.env','.gitignore','.dockerignore','.editorconfig','.prettierrc','.eslintrc','.babelrc','.npmrc','.nvmrc','.htaccess','.css','.scss','.sass','.less','.json','.jsonc','.md','.mdx','.txt','.xml','.svg','.yaml','.yml','.toml','.ini','.py','.pyw','.ipynb','.java','.kt','.kts','.c','.h','.cc','.cpp','.cxx','.hpp','.cs','.go','.rs','.php','.rb','.swift','.dart','.sql','.sh','.bash','.zsh','.ps1','.bat','.cmd','.lua','.r','.R','.pl','.ex','.exs','.erl','.hrl','.clj','.cljs','.scala','.sc','.groovy','.gradle','.vue','.svelte','.astro','.graphql','.gql','.proto','.dockerfile','.makefile','.mk','.tf','.hcl','.sol','.wasm','.asm','.s','.v','.vhd','.vhdl']
 const extensionOf = (name = '') => {
