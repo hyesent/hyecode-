@@ -10,7 +10,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.api.PullResult;
 import org.eclipse.jgit.api.PushCommand;
-import org.eclipse.jgit.api.PushResult;
+import org.eclipse.jgit.transport.PushResult;
 import org.eclipse.jgit.api.Status;
 import org.eclipse.jgit.api.errors.GitAPIException;
 import org.eclipse.jgit.dircache.DirCache;
@@ -60,7 +60,8 @@ public class GitBridgePlugin extends Plugin {
                 String message = error.getMessage();
                 if (message == null || message.trim().isEmpty()) message = error.getClass().getSimpleName();
                 final String safeMessage = message;
-                getActivity().runOnUiThread(() -> call.reject(safeMessage, error));
+                final Exception cause = error instanceof Exception ? (Exception) error : new Exception(error);
+                getActivity().runOnUiThread(() -> call.reject(safeMessage, cause));
             }
         });
     }
@@ -617,7 +618,7 @@ public class GitBridgePlugin extends Plugin {
             int limit = Math.max(1, Math.min(50, call.getInt("limit", 25)));
             try (Git git = openGit(call)) {
                 JSArray entries = new JSArray();
-                ReflogReader reader = git.getRepository().getRefDatabase().getReflogReader(Constants.HEAD);
+                ReflogReader reader = git.getRepository().getReflogReader(Constants.HEAD);
                 if (reader != null) {
                     List<ReflogEntry> history = reader.getReverseEntries(limit);
                     for (int i = 0; i < history.size(); i++) {
