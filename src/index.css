@@ -1865,3 +1865,21 @@ input, textarea, select {
 .hye-editor-shell .tree-group-label { padding: 6px 10px 4px; font-size: 8px; letter-spacing: .12em; color: #8298b4; }
 /* Keep custom-keyboard taps from moving focus away from Monaco. */
 .hye-editor-shell .coding-keyboard button { -webkit-tap-highlight-color: transparent; user-select: none; }
+
+
+/* Continuous explorer ancestry: every visible node has a connector back to the real root. */
+.hye-editor-shell .workspace-root-row { position: relative; }
+.hye-editor-shell .workspace-root-row::after { content: ''; position: absolute; left: 14px; bottom: -1px; height: 8px; border-left: 1px solid rgba(151,169,190,.24); }
+.hye-editor-shell .tree-node .tree-guides { display: flex; align-self: stretch; min-height: 27px; }
+.hye-editor-shell .tree-node .tree-guides i { position: relative; display: block; width: 10px; min-height: 27px; flex: 0 0 10px; }
+.hye-editor-shell .tree-node .tree-guides i::before { content: ''; position: absolute; left: 4px; top: 0; bottom: 0; border-left: 1px solid rgba(151,169,190,.22); }
+.hye-editor-shell .tree-node .tree-guides i.guide-last::before { bottom: 50%; }
+.hye-editor-shell .tree-node .tree-guides i.guide-last::after { content: ''; position: absolute; left: 4px; top: 50%; width: 6px; border-top: 1px solid rgba(151,169,190,.22); }
+.hye-editor-shell .tree-node .tree-guides i:last-child::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 50%;
+  width: 6px;
+  border-top: 1px solid rgba(151,169,190,.22);
+}
