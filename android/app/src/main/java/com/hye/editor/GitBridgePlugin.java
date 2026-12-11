@@ -1,0 +1,651 @@
+package com.hye.editor;
+
+import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+
+import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.api.PullResult;
+import org.eclipse.jgit.api.PushCommand;
+import org.eclipse.jgit.api.PushResult;
+import org.eclipse.jgit.api.Status;
+import org.eclipse.jgit.api.errors.GitAPIException;
+import org.eclipse.jgit.dircache.DirCache;
+import org.eclipse.jgit.lib.Constants;
+import org.eclipse.jgit.lib.ObjectId;
+import org.eclipse.jgit.lib.PersonIdent;
+import org.eclipse.jgit.lib.ReflogEntry;
+import org.eclipse.jgit.lib.ReflogReader;
+import org.eclipse.jgit.lib.Ref;
+import org.eclipse.jgit.lib.Repository;
+import org.eclipse.jgit.revwalk.RevCommit;
+import org.eclipse.jgit.revwalk.RevWalk;
+import org.eclipse.jgit.transport.CredentialsProvider;
+import org.eclipse.jgit.transport.RefSpec;
+import org.eclipse.jgit.transport.RemoteConfig;
+import org.eclipse.jgit.transport.URIish;
+import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
+import org.eclipse.jgit.diff.DiffEntry;
+import org.eclipse.jgit.diff.DiffFormatter;
+import org.eclipse.jgit.diff.RawTextComparator;
+import org.eclipse.jgit.storage.file.FileRepositoryBuilder;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
+import java.util.Set;
+import java.util.HashSet;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+@CapacitorPlugin(name = "GitBridge")
+public class GitBridgePlugin extends Plugin {
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+
+    private interface GitTask { JSObject run() throws Exception; }
+
+    private void execute(PluginCall call, GitTask task) {
+        worker.execute(() -> {
+            try {
+                JSObject result = task.run();
+                getActivity().runOnUiThread(() -> call.resolve(result));
+            } catch (Throwable error) {
+                String message = error.getMessage();
+                if (message == null || message.trim().isEmpty()) message = error.getClass().getSimpleName();
+                final String safeMessage = message;
+                getActivity().runOnUiThread(() -> call.reject(safeMessage, error));
+            }
+        });
+    }
+
+    private File directory(PluginCall call) throws Exception {
+        String path = call.getString("path");
+        if (path == null || path.trim().isEmpty()) throw new IllegalArgumentException("A workspace path is required.");
+        File folder = new File(path).getCanonicalFile();
+        if (!folder.exists() || !folder.isDirectory()) throw new IllegalArgumentException("The selected workspace folder does not exist or is not a directory.");
+        return folder;
+    }
+
+    private Git openGit(PluginCall call) throws Exception {
+        File folder = directory(call);
+        FileRepositoryBuilder builder = new FileRepositoryBuilder().findGitDir(folder);
+        if (builder.getGitDir() == null) throw new IllegalStateException("This folder is not a Git repository. Run git init first, or clone a repository into it.");
+        return new Git(builder.build());
+    }
+
+    private CredentialsProvider credentials(PluginCall call) {
+        String token = call.getString("token");
+        if (token == null || token.trim().isEmpty()) return null;
+        return new UsernamePasswordCredentialsProvider("x-access-token", token.trim());
+    }
+
+    private JSArray strings(Collection<String> values) {
+        JSArray array = new JSArray();
+        if (values != null) for (String value : values) array.put(value);
+        return array;
+    }
+
+    private JSObject baseResult(File folder) {
+        JSObject result = new JSObject();
+        result.put("path", folder.getAbsolutePath());
+        return result;
+    }
+
+    @PluginMethod
+    public void init(PluginCall call) {
+        execute(call, () -> {
+            File folder = directory(call);
+            try (Git git = Git.init().setDirectory(folder).call()) {
+                git.getRepository().getConfig().save();
+            }
+            JSObject result = baseResult(folder);
+            result.put("initialized", true);
+            result.put("message", "Initialized an empty Git repository.");
+            return result;
+        });
+    }
+
+    @PluginMethod
+    public void clone(PluginCall call) {
+        execute(call, () -> {
+            String uri = call.getString("url");
+            if (uri == null || !uri.startsWith("https://")) throw new IllegalArgumentException("Use an HTTPS repository URL. SSH key authentication is not configured in this app.");
+            File folder = directoryForClone(call);
+            if (folder.exists() && folder.list() != null && folder.list().length > 0) throw new IllegalStateException("The clone destination is not empty. Choose an empty folder to protect existing files.");
+            File parent = folder.getParentFile();
+            if (parent != null && !parent.exists() && !parent.mkdirs()) throw new IllegalStateException("Could not create the clone destination parent folder.");
+            org.eclipse.jgit.api.CloneCommand command = Git.cloneRepository().setURI(uri).setDirectory(folder).setCloneAllBranches(true);
+            CredentialsProvider cp = credentials(call);
+            if (cp != null) command.setCredentialsProvider(cp);
+            try (Git ignored = command.call()) { }
+            JSObject result = baseResult(folder);
+            result.put("cloned", true);
+            result.put("message", "Repository cloned with its Git history.");
+            return result;
+        });
+    }
+
+    private File directoryForClone(PluginCall call) throws Exception {
+        String path = call.getString("path");
+        if (path == null || path.trim().isEmpty()) throw new IllegalArgumentException("A clone destination path is required.");
+        return new File(path).getCanonicalFile();
+    }
+
+    @PluginMethod
+    public void inspect(PluginCall call) {
+        execute(call, () -> inspectFolder(directory(call)));
+    }
+
+    private JSObject inspectFolder(File folder) throws Exception {
+        JSObject result = baseResult(folder);
+        FileRepositoryBuilder builder = new FileRepositoryBuilder().findGitDir(folder);
+        if (builder.getGitDir() == null) {
+            result.put("repoExists", false);
+            result.put("isClean", false);
+            result.put("message", "No .git repository exists in this workspace.");
+            result.put("untracked", new JSArray());
+            result.put("modified", new JSArray());
+            result.put("staged", new JSArray());
+            result.put("deleted", new JSArray());
+            result.put("conflicting", new JSArray());
+            return result;
+        }
+        try (Git git = new Git(builder.build())) {
+            Repository repo = git.getRepository();
+            Status status = git.status().call();
+            String branch = repo.getBranch();
+            String fullBranch = repo.getFullBranch();
+            List<RemoteConfig> remoteConfigs = RemoteConfig.getAllRemoteConfigs(repo.getConfig());
+            JSArray remotes = new JSArray();
+            String firstRemoteUrl = "";
+            for (RemoteConfig remoteConfig : remoteConfigs) {
+                String remoteUrlValue = remoteConfig.getURIs().isEmpty() ? "" : remoteConfig.getURIs().get(0).toString();
+                if (firstRemoteUrl.isEmpty()) firstRemoteUrl = remoteUrlValue;
+                JSObject remoteItem = new JSObject();
+                remoteItem.put("name", remoteConfig.getName());
+                remoteItem.put("url", remoteUrlValue);
+                JSArray fetchUrls = new JSArray();
+                for (URIish fetchUri : remoteConfig.getURIs()) fetchUrls.put(fetchUri.toString());
+                JSArray pushUrls = new JSArray();
+                for (URIish pushUri : remoteConfig.getPushURIs()) pushUrls.put(pushUri.toString());
+                remoteItem.put("fetchUrls", fetchUrls);
+                remoteItem.put("pushUrls", pushUrls);
+                remotes.put(remoteItem);
+            }
+            String remoteUrl = repo.getConfig().getString("remote", "origin", "url");
+            if (remoteUrl == null) remoteUrl = firstRemoteUrl;
+            String remoteName = repo.getConfig().getString("branch", branch, "remote");
+            String mergeRef = repo.getConfig().getString("branch", branch, "merge");
+            String upstream = null;
+            if (remoteName != null && mergeRef != null) {
+                String shortBranch = mergeRef.startsWith(Constants.R_HEADS) ? mergeRef.substring(Constants.R_HEADS.length()) : mergeRef;
+                upstream = "refs/remotes/" + remoteName + "/" + shortBranch;
+            }
+            int ahead = 0, behind = 0;
+            ObjectId head = repo.resolve(Constants.HEAD);
+            ObjectId remoteHead = upstream == null ? null : repo.resolve(upstream);
+            boolean configuredUpstream = remoteName != null && mergeRef != null;
+            boolean historiesUnrelated = false;
+            if (head != null && remoteHead != null) {
+                try { for (RevCommit ignored : git.log().addRange(remoteHead, head).call()) ahead++; } catch (Exception ignored) { }
+                try { for (RevCommit ignored : git.log().addRange(head, remoteHead).call()) behind++; } catch (Exception ignored) { }
+                try {
+                    Set<String> localHistory = new HashSet<>();
+                    try (RevWalk localWalk = new RevWalk(repo)) {
+                        localWalk.markStart(localWalk.parseCommit(head));
+                        for (RevCommit commit : localWalk) localHistory.add(commit.getName());
+                    }
+                    boolean commonCommit = false;
+                    try (RevWalk remoteWalk = new RevWalk(repo)) {
+                        remoteWalk.markStart(remoteWalk.parseCommit(remoteHead));
+                        for (RevCommit commit : remoteWalk) {
+                            if (localHistory.contains(commit.getName())) { commonCommit = true; break; }
+                        }
+                    }
+                    historiesUnrelated = !commonCommit;
+                } catch (Exception ignored) { }
+            }
+            result.put("repoExists", true);
+            result.put("branch", branch);
+            result.put("detachedHead", fullBranch != null && !fullBranch.startsWith(Constants.R_HEADS));
+            result.put("head", head == null ? "" : head.name());
+            result.put("remoteUrl", remoteUrl == null ? "" : remoteUrl);
+            result.put("remoteName", remoteName == null ? "" : remoteName);
+            result.put("upstream", upstream == null ? "" : upstream);
+            result.put("hasUpstream", configuredUpstream);
+            result.put("hasFetchedUpstream", remoteHead != null);
+            result.put("historiesUnrelated", historiesUnrelated);
+            result.put("remotes", remotes);
+            result.put("ahead", ahead);
+            result.put("behind", behind);
+            result.put("isClean", status.isClean());
+            result.put("repositoryState", repo.getRepositoryState().name());
+            result.put("untracked", strings(status.getUntracked()));
+            result.put("untrackedFolders", strings(status.getUntrackedFolders()));
+            result.put("modified", strings(status.getModified()));
+            result.put("stagedAdded", strings(status.getAdded()));
+            result.put("stagedChanged", strings(status.getChanged()));
+            result.put("stagedRemoved", strings(status.getRemoved()));
+            result.put("deleted", strings(status.getMissing()));
+            result.put("conflicting", strings(status.getConflicting()));
+            result.put("ignored", strings(status.getIgnoredNotInIndex()));
+            JSArray remoteBranches = new JSArray();
+            for (Ref remoteRef : git.branchList().setListMode(org.eclipse.jgit.api.ListBranchCommand.ListMode.REMOTE).call()) {
+                remoteBranches.put(Repository.shortenRefName(remoteRef.getName()));
+            }
+            result.put("remoteBranches", remoteBranches);
+            JSArray staged = new JSArray();
+            for (String value : status.getAdded()) staged.put(value);
+            for (String value : status.getChanged()) if (!status.getAdded().contains(value)) staged.put(value);
+            for (String value : status.getRemoved()) if (!status.getAdded().contains(value) && !status.getChanged().contains(value)) staged.put(value);
+            result.put("staged", staged);
+            try {
+                Iterable<RevCommit> commits = git.log().setMaxCount(1).call();
+                for (RevCommit commit : commits) {
+                    JSObject last = new JSObject();
+                    last.put("id", commit.getName());
+                    last.put("shortId", commit.abbreviate(8).name());
+                    last.put("message", commit.getShortMessage());
+                    last.put("author", commit.getAuthorIdent() == null ? "" : commit.getAuthorIdent().getName());
+                    last.put("timestamp", commit.getCommitTime());
+                    result.put("lastCommit", last);
+                    break;
+                }
+            } catch (Exception ignored) { }
+            result.put("userName", repo.getConfig().getString("user", null, "name") == null ? "" : repo.getConfig().getString("user", null, "name"));
+            result.put("userEmail", repo.getConfig().getString("user", null, "email") == null ? "" : repo.getConfig().getString("user", null, "email"));
+            return result;
+        }
+    }
+
+    @PluginMethod
+    public void stage(PluginCall call) {
+        execute(call, () -> {
+            try (Git git = openGit(call)) {
+                JSArray files = call.getArray("files");
+                if (files == null || files.length() == 0) {
+                    git.add().addFilepattern(".").call();
+                    // JGit's add command handles new/modified files; update mode is also needed for tracked deletions.
+                    git.add().setUpdate(true).addFilepattern(".").call();
+                } else for (int i = 0; i < files.length(); i++) {
+                    String path = files.getString(i);
+                    if (path != null && !path.trim().isEmpty()) {
+                        File target = new File(git.getRepository().getWorkTree(), path);
+                        if (target.exists()) git.add().addFilepattern(path).call();
+                        git.add().setUpdate(true).addFilepattern(path).call();
+                    }
+                }
+            }
+            JSObject result = inspectFolder(directory(call));
+            result.put("message", "Selected changes staged.");
+            return result;
+        });
+    }
+
+    @PluginMethod
+    public void commit(PluginCall call) {
+        execute(call, () -> {
+            try (Git git = openGit(call)) {
+                String message = call.getString("message");
+                if (message == null || message.trim().isEmpty()) throw new IllegalArgumentException("A commit message is required.");
+                Repository repo = git.getRepository();
+                String name = repo.getConfig().getString("user", null, "name");
+                String email = repo.getConfig().getString("user", null, "email");
+                if (name == null || name.trim().isEmpty() || email == null || email.trim().isEmpty()) {
+                    name = call.getString("name"); email = call.getString("email");
+                    if (name == null || name.trim().isEmpty() || email == null || email.trim().isEmpty()) throw new IllegalStateException("Git author identity is missing. Set user.name and user.email before committing.");
+                    repo.getConfig().setString("user", null, "name", name.trim());
+                    repo.getConfig().setString("user", null, "email", email.trim());
+                    repo.getConfig().save();
+                }
+                Status status = git.status().call();
+                if (status.getAdded().isEmpty() && status.getChanged().isEmpty() && status.getRemoved().isEmpty()) throw new IllegalStateException("There is nothing staged to commit. Stage changes first.");
+                git.commit().setMessage(message.trim()).setAuthor(new PersonIdent(name, email)).setCommitter(new PersonIdent(name, email)).call();
+            }
+            JSObject result = inspectFolder(directory(call));
+            result.put("message", "Commit created successfully.");
+            return result;
+        });
+    }
+
+    @PluginMethod
+    public void addRemote(PluginCall call) {
+        execute(call, () -> {
+            String name = call.getString("name", "origin");
+            String url = call.getString("url");
+            if (url == null || url.trim().isEmpty()) throw new IllegalArgumentException("A remote URL is required.");
+            String cleanUrl = url.trim();
+            if (cleanUrl.matches("(?i)^https?://[^/]*@.*")) throw new IllegalArgumentException("Do not store credentials in .git/config. Use a credential-free HTTPS URL; GitHub authentication is supplied securely for each remote operation.");
+            URIish remoteUri = new URIish(cleanUrl);
+            try (Git git = openGit(call)) {
+                if (git.getRepository().getConfig().getString("remote", name, "url") != null) {
+                    git.getRepository().getConfig().setString("remote", name, "url", cleanUrl);
+                    git.getRepository().getConfig().save();
+                } else git.remoteAdd().setName(name).setUri(remoteUri).call();
+            }
+            JSObject result = inspectFolder(directory(call));
+            result.put("message", "Remote " + name + " configured.");
+            return result;
+        });
+    }
+
+    @PluginMethod
+    public void config(PluginCall call) {
+        execute(call, () -> {
+            try (Git git = openGit(call)) {
+                Repository repo = git.getRepository();
+                String name = call.getString("name");
+                String email = call.getString("email");
+                if (name != null) repo.getConfig().setString("user", null, "name", name.trim());
+                if (email != null) repo.getConfig().setString("user", null, "email", email.trim());
+                repo.getConfig().save();
+            }
+            JSObject result = inspectFolder(directory(call));
+            result.put("message", "Repository identity updated.");
+            return result;
+        });
+    }
+
+    @PluginMethod
+    public void fetch(PluginCall call) {
+        execute(call, () -> {
+            try (Git git = openGit(call)) {
+                String remote = call.getString("remote", "origin");
+                org.eclipse.jgit.api.FetchCommand command = git.fetch().setRemote(remote).setRemoveDeletedRefs(true);
+                CredentialsProvider cp = credentials(call); if (cp != null) command.setCredentialsProvider(cp);
+                command.call();
+            }
+            JSObject result = inspectFolder(directory(call));
+            result.put("message", "Fetched remote refs and refreshed tracking information.");
+            return result;
+        });
+    }
+
+    @PluginMethod
+    public void pull(PluginCall call) {
+        execute(call, () -> {
+            PullResult pull;
+            try (Git git = openGit(call)) {
+                String strategy = call.getString("strategy", "merge");
+                org.eclipse.jgit.api.PullCommand command = git.pull().setRebase("rebase".equalsIgnoreCase(strategy));
+                String requestedRemote = call.getString("remote");
+                if (requestedRemote != null && !requestedRemote.trim().isEmpty()) command.setRemote(requestedRemote.trim());
+                CredentialsProvider cp = credentials(call); if (cp != null) command.setCredentialsProvider(cp);
+                pull = command.call();
+            }
+            JSObject result = inspectFolder(directory(call));
+            boolean successful = pull.isSuccessful();
+            result.put("successful", successful);
+            result.put("message", successful ? "Remote changes integrated." : "Pull did not complete cleanly. Inspect the repository state and resolve the reported conflicts.");
+            result.put("mergeStatus", pull.getMergeResult() == null ? "" : pull.getMergeResult().getMergeStatus().name());
+            result.put("rebaseStatus", pull.getRebaseResult() == null ? "" : pull.getRebaseResult().getStatus().name());
+            return result;
+        });
+    }
+
+    @PluginMethod
+    public void push(PluginCall call) {
+        execute(call, () -> {
+            try (Git git = openGit(call)) {
+                Repository repository = git.getRepository();
+                String branch = repository.getBranch();
+                String configuredRemote = repository.getConfig().getString("branch", branch, "remote");
+                String configuredMerge = repository.getConfig().getString("branch", branch, "merge");
+                String remote = call.getString("remote");
+                if (remote == null || remote.trim().isEmpty()) remote = configuredRemote == null || configuredRemote.trim().isEmpty() ? "origin" : configuredRemote.trim();
+                boolean force = call.getBoolean("force", false);
+                String requestedBranch = call.getString("branch");
+                if (requestedBranch != null && !requestedBranch.trim().isEmpty() && !requestedBranch.trim().equals(branch)) {
+                    throw new IllegalArgumentException("Git Center currently publishes only the checked-out branch. Switch to " + requestedBranch.trim() + " first, then run git push.");
+                }
+                String targetBranch = branch;
+                if ((requestedBranch == null || requestedBranch.trim().isEmpty()) && remote.equals(configuredRemote) && configuredMerge != null && configuredMerge.startsWith(Constants.R_HEADS)) targetBranch = configuredMerge.substring(Constants.R_HEADS.length());
+                PushCommand command = git.push().setRemote(remote).setRefSpecs(new RefSpec("HEAD:refs/heads/" + targetBranch)).setForce(force);
+                CredentialsProvider cp = credentials(call); if (cp != null) command.setCredentialsProvider(cp);
+                Iterable<PushResult> results = command.call();
+                List<String> updates = new ArrayList<>();
+                boolean successful = true;
+                for (PushResult pushResult : results) {
+                    for (org.eclipse.jgit.transport.RemoteRefUpdate update : pushResult.getRemoteUpdates()) {
+                        updates.add(update.getRemoteName() + " · " + update.getStatus().name() + (update.getMessage() == null ? "" : " · " + update.getMessage()));
+                        if (update.getStatus() != org.eclipse.jgit.transport.RemoteRefUpdate.Status.OK && update.getStatus() != org.eclipse.jgit.transport.RemoteRefUpdate.Status.UP_TO_DATE) {
+                            successful = false;
+                            throw new IllegalStateException("Push rejected: " + update.getStatus().name() + (update.getMessage() == null ? "" : " — " + update.getMessage()));
+                        }
+                    }
+                }
+                if (successful && call.getBoolean("setUpstream", false)) {
+                    git.getRepository().getConfig().setString("branch", branch, "remote", remote);
+                    git.getRepository().getConfig().setString("branch", branch, "merge", "refs/heads/" + targetBranch);
+                    git.getRepository().getConfig().save();
+                }
+                JSObject result = inspectFolder(directory(call));
+                result.put("updates", strings(updates));
+                result.put("message", "Push completed.");
+                return result;
+            }
+        });
+    }
+
+    @PluginMethod
+    public void branch(PluginCall call) {
+        execute(call, () -> {
+            String action = call.getString("action", "list");
+            try (Git git = openGit(call)) {
+                if ("create".equals(action)) {
+                    String name = call.getString("name");
+                    if (name == null || name.trim().isEmpty()) throw new IllegalArgumentException("Enter a branch name.");
+                    if (call.getBoolean("switchAfterCreate", false)) git.checkout().setCreateBranch(true).setName(name.trim()).call();
+                    else {
+                        org.eclipse.jgit.api.CreateBranchCommand create = git.branchCreate().setName(name.trim());
+                        String startPoint = call.getString("startPoint");
+                        if (startPoint != null && !startPoint.trim().isEmpty()) create.setStartPoint(startPoint.trim());
+                        create.call();
+                    }
+                } else if ("switch".equals(action)) {
+                    String name = call.getString("name");
+                    if (name == null || name.trim().isEmpty()) throw new IllegalArgumentException("Choose a branch to switch to.");
+                    git.checkout().setName(name.trim()).call();
+                } else if ("set-upstream".equals(action)) {
+                    String remote = call.getString("remote", "origin");
+                    String upstreamBranch = call.getString("upstreamBranch");
+                    if (upstreamBranch == null || upstreamBranch.trim().isEmpty()) throw new IllegalArgumentException("Choose a remote tracking branch.");
+                    String remoteRef = "refs/remotes/" + remote + "/" + upstreamBranch.trim();
+                    if (git.getRepository().resolve(remoteRef) == null) throw new IllegalStateException("Remote tracking branch not found: " + remoteRef + ". Fetch the remote first.");
+                    String current = git.getRepository().getBranch();
+                    git.getRepository().getConfig().setString("branch", current, "remote", remote);
+                    git.getRepository().getConfig().setString("branch", current, "merge", "refs/heads/" + upstreamBranch.trim());
+                    git.getRepository().getConfig().save();
+                } else if ("delete".equals(action)) {
+                    String name = call.getString("name");
+                    if (name == null || name.trim().isEmpty()) throw new IllegalArgumentException("Choose a branch to delete.");
+                    boolean force = call.getBoolean("force", false);
+                    if (name.equals(git.getRepository().getBranch())) throw new IllegalStateException("Switch away from the current branch before deleting it.");
+                    git.branchDelete().setBranchNames(name.trim()).setForce(force).call();
+                }
+                JSArray branches = new JSArray();
+                org.eclipse.jgit.api.ListBranchCommand listCommand = git.branchList();
+                if (call.getBoolean("all", false)) listCommand.setListMode(org.eclipse.jgit.api.ListBranchCommand.ListMode.ALL);
+                for (Ref ref : listCommand.call()) {
+                    JSObject item = new JSObject(); item.put("name", Repository.shortenRefName(ref.getName())); item.put("id", ref.getObjectId() == null ? "" : ref.getObjectId().name()); item.put("current", Repository.shortenRefName(ref.getName()).equals(git.getRepository().getBranch())); branches.put(item);
+                }
+                JSObject result = inspectFolder(directory(call)); result.put("branches", branches); result.put("message", "Branch operation completed."); return result;
+            }
+        });
+    }
+
+    @PluginMethod
+    public void merge(PluginCall call) {
+        execute(call, () -> {
+            String branch = call.getString("branch");
+            if (branch == null || branch.trim().isEmpty()) throw new IllegalArgumentException("Choose the branch to merge.");
+            try (Git git = openGit(call)) {
+                Ref ref = git.getRepository().findRef(branch.trim());
+                if (ref == null) throw new IllegalStateException("Branch not found: " + branch);
+                org.eclipse.jgit.api.MergeResult merge = git.merge().include(ref).call();
+                JSObject result = inspectFolder(directory(call));
+                result.put("mergeStatus", merge.getMergeStatus().name());
+                result.put("successful", merge.getMergeStatus().isSuccessful());
+                result.put("message", merge.getMergeStatus().isSuccessful() ? "Merge completed." : "Merge needs attention. Resolve conflicts before continuing.");
+                return result;
+            }
+        });
+    }
+
+    @PluginMethod
+    public void rebase(PluginCall call) {
+        execute(call, () -> {
+            String action = call.getString("action", "start");
+            try (Git git = openGit(call)) {
+                org.eclipse.jgit.api.RebaseCommand command = git.rebase();
+                org.eclipse.jgit.api.RebaseResult result;
+                if ("abort".equals(action)) result = command.setOperation(org.eclipse.jgit.api.RebaseCommand.Operation.ABORT).call();
+                else if ("continue".equals(action)) result = command.setOperation(org.eclipse.jgit.api.RebaseCommand.Operation.CONTINUE).call();
+                else if ("skip".equals(action)) result = command.setOperation(org.eclipse.jgit.api.RebaseCommand.Operation.SKIP).call();
+                else {
+                    String upstream = call.getString("upstream");
+                    if (upstream == null || upstream.trim().isEmpty()) throw new IllegalArgumentException("Choose the upstream branch for this rebase.");
+                    result = command.setUpstream(upstream.trim()).call();
+                }
+                JSObject state = inspectFolder(directory(call));
+                state.put("rebaseStatus", result.getStatus().name());
+                state.put("successful", result.getStatus().isSuccessful());
+                state.put("message", "Rebase state: " + result.getStatus().name());
+                return state;
+            }
+        });
+    }
+
+    @PluginMethod
+    public void stash(PluginCall call) {
+        execute(call, () -> {
+            String action = call.getString("action", "push");
+            try (Git git = openGit(call)) {
+                if ("pop".equals(action)) {
+                    git.stashApply().setStashRef("stash@{0}").call();
+                    git.stashDrop().setStashRef(0).call();
+                } else if ("apply".equals(action)) git.stashApply().setStashRef("stash@{0}").call();
+                else if ("list".equals(action)) {
+                    JSArray stashes = new JSArray();
+                    for (RevCommit commit : git.stashList().call()) { JSObject item = new JSObject(); item.put("id", commit.getName()); item.put("message", commit.getShortMessage()); stashes.put(item); }
+                    JSObject result = inspectFolder(directory(call)); result.put("stashes", stashes); return result;
+                } else {
+                    org.eclipse.jgit.api.StashCreateCommand command = git.stashCreate();
+                    String message = call.getString("message"); if (message != null) command.setWorkingDirectoryMessage(message);
+                    RevCommit created = command.call();
+                    if (created == null) throw new IllegalStateException("There are no local changes to stash.");
+                }
+            }
+            JSObject result = inspectFolder(directory(call)); result.put("message", "Stash operation completed."); return result;
+        });
+    }
+
+    @PluginMethod
+    public void unstage(PluginCall call) {
+        execute(call, () -> {
+            try (Git git = openGit(call)) {
+                JSArray files = call.getArray("files");
+                if (files == null || files.length() == 0) git.reset().setMode(org.eclipse.jgit.api.ResetCommand.ResetType.MIXED).setRef(Constants.HEAD).call();
+                else for (int i = 0; i < files.length(); i++) {
+                    String path = files.getString(i);
+                    if (path != null && !path.trim().isEmpty()) git.reset().addPath(path).call();
+                }
+            }
+            JSObject result = inspectFolder(directory(call)); result.put("message", "Selected paths were removed from the index. Working files were not deleted."); return result;
+        });
+    }
+
+    @PluginMethod
+    public void restore(PluginCall call) {
+        execute(call, () -> {
+            JSArray files = call.getArray("files");
+            if (files == null || files.length() == 0) throw new IllegalArgumentException("At least one explicit file path is required for restore.");
+            try (Git git = openGit(call)) {
+                for (int i = 0; i < files.length(); i++) {
+                    String path = files.getString(i);
+                    if (path != null && !path.trim().isEmpty()) git.checkout().addPath(path).call();
+                }
+            }
+            JSObject result = inspectFolder(directory(call)); result.put("message", "Restored selected working files from the index."); return result;
+        });
+    }
+
+    @PluginMethod
+    public void diff(PluginCall call) {
+        execute(call, () -> {
+            boolean staged = call.getBoolean("staged", false);
+            try (Git git = openGit(call); ByteArrayOutputStream output = new ByteArrayOutputStream(); DiffFormatter formatter = new DiffFormatter(output)) {
+                formatter.setRepository(git.getRepository()); formatter.setDiffComparator(RawTextComparator.DEFAULT); formatter.setDetectRenames(true);
+                List<DiffEntry> entries = git.diff().setCached(staged).call();
+                formatter.format(entries); formatter.flush();
+                JSObject result = baseResult(directory(call)); result.put("diff", output.toString(StandardCharsets.UTF_8.name())); result.put("files", entries.size()); return result;
+            }
+        });
+    }
+
+    @PluginMethod
+    public void log(PluginCall call) {
+        execute(call, () -> {
+            int limit = call.getInt("limit", 30);
+            try (Git git = openGit(call)) {
+                JSArray commits = new JSArray();
+                String revision = call.getString("revision");
+                ObjectId start = revision == null || revision.trim().isEmpty() ? git.getRepository().resolve(Constants.HEAD) : git.getRepository().resolve(revision.trim());
+                if (start == null) {
+                    if (revision != null && !revision.trim().isEmpty()) throw new IllegalStateException("Git reference not found: " + revision.trim());
+                    JSObject empty = baseResult(directory(call)); empty.put("commits", commits); return empty;
+                }
+                for (RevCommit commit : git.log().add(start).setMaxCount(Math.max(1, Math.min(100, limit))).call()) {
+                    JSObject item = new JSObject(); item.put("id", commit.getName()); item.put("shortId", commit.abbreviate(8).name()); item.put("message", commit.getShortMessage()); item.put("author", commit.getAuthorIdent() == null ? "" : commit.getAuthorIdent().getName()); item.put("email", commit.getAuthorIdent() == null ? "" : commit.getAuthorIdent().getEmailAddress()); item.put("timestamp", commit.getCommitTime()); commits.put(item);
+                }
+                JSObject result = baseResult(directory(call)); result.put("commits", commits); return result;
+            }
+        });
+    }
+
+
+    @PluginMethod
+    public void reflog(PluginCall call) {
+        execute(call, () -> {
+            int limit = Math.max(1, Math.min(50, call.getInt("limit", 25)));
+            try (Git git = openGit(call)) {
+                JSArray entries = new JSArray();
+                ReflogReader reader = git.getRepository().getRefDatabase().getReflogReader(Constants.HEAD);
+                if (reader != null) {
+                    List<ReflogEntry> history = reader.getReverseEntries(limit);
+                    for (int i = 0; i < history.size(); i++) {
+                        ReflogEntry entry = history.get(i);
+                        JSObject item = new JSObject();
+                        ObjectId newId = entry.getNewId();
+                        item.put("id", newId == null ? "" : newId.name());
+                        item.put("shortId", newId == null ? "" : newId.abbreviate(8).name());
+                        item.put("oldId", entry.getOldId() == null ? "" : entry.getOldId().name());
+                        item.put("selector", "HEAD@{" + i + "}");
+                        item.put("comment", entry.getComment() == null ? "(no action description)" : entry.getComment());
+                        PersonIdent who = entry.getWho();
+                        item.put("author", who == null ? "" : who.getName());
+                        item.put("timestamp", who == null ? 0 : who.getWhen().getTime() / 1000L);
+                        entries.put(item);
+                    }
+                }
+                JSObject result = baseResult(directory(call));
+                result.put("reflog", entries);
+                result.put("message", entries.length() == 0 ? "No local reflog entries are available." : "Read recent local HEAD movements. No references or files were changed.");
+                return result;
+            }
+        });
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        worker.shutdownNow();
+        super.handleOnDestroy();
+    }
+}

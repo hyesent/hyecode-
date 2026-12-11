@@ -29,6 +29,8 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(LocalLlamaPlugin.class);
         registerPlugin(ProjectFolderPlugin.class);
+        registerPlugin(GitBridgePlugin.class);
+        registerPlugin(KeyboardBridgePlugin.class);
         registerPlugin(OpenFileBridgePlugin.class);
         super.onCreate(savedInstanceState);
 
