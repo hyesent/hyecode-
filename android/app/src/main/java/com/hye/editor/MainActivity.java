@@ -30,6 +30,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(LocalLlamaPlugin.class);
         registerPlugin(ProjectFolderPlugin.class);
         registerPlugin(GitBridgePlugin.class);
+        registerPlugin(GitHubAuthPlugin.class);
         registerPlugin(KeyboardBridgePlugin.class);
         registerPlugin(OpenFileBridgePlugin.class);
         super.onCreate(savedInstanceState);

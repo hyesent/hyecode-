@@ -81,8 +81,13 @@ public class GitBridgePlugin extends Plugin {
         return new Git(builder.build());
     }
 
-    private CredentialsProvider credentials(PluginCall call) {
+    private CredentialsProvider credentials(PluginCall call) throws Exception {
         String token = call.getString("token");
+        // Native operations prefer the Android Keystore-backed credential. The optional
+        // call argument remains for temporary browser/legacy sessions only.
+        if (token == null || token.trim().isEmpty()) {
+            token = GitHubAuthPlugin.getUsableToken(getContext());
+        }
         if (token == null || token.trim().isEmpty()) return null;
         return new UsernamePasswordCredentialsProvider("x-access-token", token.trim());
     }
