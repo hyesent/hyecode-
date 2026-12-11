@@ -46,6 +46,8 @@ dependencies {
     // so Android can install Hyecode on devices whose ABI does not match the AI engine.
     implementation 'dev.ffmpegkit-maintained:llama-android:0.1.1'
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
+    // Android-compatible pure-Java Git engine; 5.13.5 includes the CVE-2025-4949 parser hardening.
+    implementation 'org.eclipse.jgit:org.eclipse.jgit:5.13.5.202508271544-r'
 }
 
 
