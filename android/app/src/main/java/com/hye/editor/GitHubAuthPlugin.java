@@ -75,10 +75,25 @@ public class GitHubAuthPlugin extends Plugin {
     @PluginMethod public void startDeviceFlow(PluginCall call) {
         work(call, () -> {
             requireClientId();
-            JSONObject data = request("https://github.com/login/device/code", "POST", form("client_id", CLIENT_ID), null);
-            if (data.optInt("_http_status") < 200 || data.optInt("_http_status") >= 300 || !data.has("device_code")) throw new IllegalStateException(data.optString("error_description", "GitHub could not start device authorization."));
+            // offline_access opts this GitHub App into refresh tokens, allowing the
+            // encrypted Android credential to survive the short-lived access token.
+            JSONObject data = request("https://github.com/login/device/code", "POST", form("client_id", CLIENT_ID, "scope", "offline_access"), null);
+            String deviceCode = data.optString("device_code", "");
+            String oauthError = data.optString("error", "");
+            int httpStatus = data.optInt("_http_status", 0);
+            if (httpStatus < 200 || httpStatus >= 300 || deviceCode.isEmpty() || !oauthError.isEmpty()) {
+                String description = data.optString("error_description", "");
+                StringBuilder message = new StringBuilder("GitHub Device Flow request failed");
+                if (httpStatus > 0) message.append(" (HTTP ").append(httpStatus).append(")");
+                if (!oauthError.isEmpty()) message.append(" · ").append(oauthError);
+                if (!description.isEmpty()) message.append(": ").append(description);
+                if ("device_flow_disabled".equals(oauthError)) message.append(" Enable Device Flow in this GitHub App's settings.");
+                if ("incorrect_client_credentials".equals(oauthError)) message.append(" Check that this is the GitHub App Client ID, not the App ID or client secret.");
+                if (description.isEmpty() && oauthError.isEmpty()) message.append(". Check the network connection and GitHub App Client ID.");
+                throw new IllegalStateException(message.toString());
+            }
             JSObject result = new JSObject();
-            result.put("deviceCode", data.getString("device_code")); result.put("userCode", data.getString("user_code"));
+            result.put("deviceCode", deviceCode); result.put("userCode", data.getString("user_code"));
             result.put("verificationUri", data.optString("verification_uri", "https://github.com/login/device"));
             result.put("expiresIn", data.optInt("expires_in", 900)); result.put("interval", data.optInt("interval", 5));
             return result;
@@ -97,7 +112,12 @@ public class GitHubAuthPlugin extends Plugin {
             String token = data.optString("access_token", "");
             if (token.isEmpty()) throw new IllegalStateException("GitHub returned no access token.");
             long now = System.currentTimeMillis() / 1000L;
-            store.saveOAuth(token, data.optString("refresh_token", ""), now + data.optLong("expires_in", 0), now + data.optLong("refresh_token_expires_in", 0));
+            String refreshToken = data.optString("refresh_token", "");
+            long accessLifetime = data.optLong("expires_in", 0);
+            long refreshLifetime = data.optLong("refresh_token_expires_in", 0);
+            store.saveOAuth(token, refreshToken,
+                accessLifetime > 0 ? now + accessLifetime : 0,
+                refreshLifetime > 0 ? now + refreshLifetime : 0);
             result.put("status", "authorized"); result.put("tokenType", data.optString("token_type", "bearer"));
             return result;
         });
@@ -148,7 +168,12 @@ public class GitHubAuthPlugin extends Plugin {
         String nextAccess = data.optString("access_token", "");
         if (status < 200 || status >= 300 || nextAccess.isEmpty()) throw new IllegalStateException("Could not refresh GitHub authorization. Reconnect your account.");
         long now = System.currentTimeMillis() / 1000L;
-        store.saveOAuth(nextAccess, data.optString("refresh_token", ""), now + data.optLong("expires_in", 0), now + data.optLong("refresh_token_expires_in", 0));
+        String nextRefresh = data.optString("refresh_token", refresh);
+        long nextAccessLifetime = data.optLong("expires_in", 0);
+        long nextRefreshLifetime = data.optLong("refresh_token_expires_in", bundle.optLong("refresh_expires_at", 0) - now);
+        store.saveOAuth(nextAccess, nextRefresh,
+            nextAccessLifetime > 0 ? now + nextAccessLifetime : 0,
+            nextRefreshLifetime > 0 ? now + nextRefreshLifetime : bundle.optLong("refresh_expires_at", 0));
         return nextAccess;
     }
 

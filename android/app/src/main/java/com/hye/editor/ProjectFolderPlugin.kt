@@ -41,8 +41,8 @@ class ProjectFolderPlugin : Plugin() {
             )
         } catch (_: SecurityException) { }
 
-        // Capacitor Filesystem's existing workspace operations use shared-storage paths.
-        // Resolve Android's primary shared-storage tree into that path form.
+        // Resolve Android's primary shared-storage tree to a canonical filesystem path
+        // used by the editor's file:// operations and the native JGit bridge.
         val documentId = try { DocumentsContract.getTreeDocumentId(uri) } catch (_: Exception) { "" }
         if (documentId.startsWith("primary:")) {
             val relative = documentId.removePrefix("primary:").trim('/')
@@ -50,8 +50,8 @@ class ProjectFolderPlugin : Plugin() {
             val folder = if (relative.isBlank()) storageRoot else File(storageRoot, relative)
             val canonical = try { folder.canonicalFile } catch (_: Exception) { folder.absoluteFile }
             val displayName = canonical.name.ifBlank { "Internal storage" }
-            if (!canonical.exists() || !canonical.isDirectory || !canonical.canRead()) {
-                call.reject("Android selected $displayName, but its shared-storage path is not currently accessible. Enable Hyecode's file-management permission and select the folder again.")
+            if (!canonical.exists() || !canonical.isDirectory || !canonical.canRead() || !canonical.canWrite()) {
+                call.reject("Android selected $displayName (${canonical.absolutePath}), but the folder is not readable and writable by Hyecode. Enable ‘Allow access to manage all files’ and choose the folder again.")
                 return
             }
             call.resolve(JSObject().put("path", canonical.absolutePath).put("name", displayName).put("uri", uri.toString()))

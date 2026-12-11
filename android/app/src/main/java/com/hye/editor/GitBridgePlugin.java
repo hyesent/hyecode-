@@ -80,6 +80,18 @@ public class GitBridgePlugin extends Plugin {
 
         // Accept a persisted Android Storage Access Framework tree URI as well as
         // the ordinary filesystem path used by the editor and JGit.
+        if (path.equals("/")) {
+            candidates.add(storageRoot);
+        } else if (path.startsWith("/") && !path.startsWith(storageRoot.getAbsolutePath())
+                && !path.startsWith("/sdcard/")
+                && !path.startsWith("/data/") && !path.startsWith("/system/")
+                && !path.startsWith("/vendor/") && !path.startsWith("/product/")
+                && !path.startsWith("/apex/") && !path.startsWith("/proc/")
+                && !path.startsWith("/dev/") && !path.startsWith("/mnt/")) {
+            // Older Hyecode builds could persist `/ProjectName` from the Open Path
+            // field. That is a shared-storage-relative path, not a directory at `/`.
+            candidates.add(new File(storageRoot, path.replaceFirst("^/+", "")));
+        }
         if (path.startsWith("content://")) {
             try {
                 Uri uri = Uri.parse(path);
@@ -184,7 +196,35 @@ public class GitBridgePlugin extends Plugin {
     private File directoryForClone(PluginCall call) throws Exception {
         String path = call.getString("path");
         if (path == null || path.trim().isEmpty()) throw new IllegalArgumentException("A clone destination path is required.");
-        return new File(path).getCanonicalFile();
+        path = path.trim().replace('\\', '/');
+        File storageRoot = Environment.getExternalStorageDirectory();
+        File destination;
+        if (path.startsWith("primary:")) {
+            destination = new File(storageRoot, path.substring("primary:".length()).replaceFirst("^/+", ""));
+        } else if (path.equals("/sdcard") || path.startsWith("/sdcard/")) {
+            destination = path.equals("/sdcard") ? storageRoot : new File(storageRoot, path.substring("/sdcard/".length()));
+        } else if (!path.startsWith("/")) {
+            // Relative clone destinations are shared-storage-relative too.
+            destination = new File(storageRoot, path);
+        } else if (path.startsWith("/") && !path.startsWith(storageRoot.getAbsolutePath())
+                && !path.startsWith("/storage/") && !path.startsWith("/data/")
+                && !path.startsWith("/system/") && !path.startsWith("/vendor/")
+                && !path.startsWith("/product/") && !path.startsWith("/apex/")
+                && !path.startsWith("/mnt/") && !path.startsWith("/proc/")
+                && !path.startsWith("/dev/")) {
+            // Treat legacy values such as /Projects/NewApp as shared-storage paths.
+            destination = new File(storageRoot, path.replaceFirst("^/+", ""));
+        } else {
+            destination = new File(path);
+        }
+        File canonical = destination.getCanonicalFile();
+        String root = storageRoot.getCanonicalPath();
+        String resolved = canonical.getCanonicalPath();
+        boolean inSharedStorage = resolved.equals(root) || resolved.startsWith(root + File.separator);
+        if (inSharedStorage && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+            throw new IllegalStateException("Android file-management access is required to clone into shared storage. Enable Allow access to manage all files for Hyecode.");
+        }
+        return canonical;
     }
 
     @PluginMethod
