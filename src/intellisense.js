@@ -1,5 +1,5 @@
 /* Offline project-aware IntelliSense for Monaco. Suggestions are passive until the user selects one. */
-import { buildRankedSuggestions } from './suggestions/suggestionEngine.js'
+import { buildRankedSuggestions } from './suggestionEngine.js'
 
 const SUPPORTED = ['javascript','typescript','html','css','scss','less','json','jsonc','python','java','kotlin','c','cpp','csharp','go','rust','php','sql','xml','yaml','shell','powershell','ruby','swift','dart','markdown','graphql','groovy','lua','r','sol','hcl','dockerfile','makefile','toml','ini','bat','elixir','erlang','clojure','scala','astro','protobuf','vue','svelte']
 const escapeRegExp = value => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
