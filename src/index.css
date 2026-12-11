@@ -1827,3 +1827,41 @@ input, textarea, select {
 .git-center-reflog-row small { color: #64768e; font-size: 8px; }
 .git-center-reflog-row button { flex: 0 0 auto; max-width: 44%; padding: 6px 8px; color: #bdd8f9; background: rgba(69,125,193,.13); border: 1px solid rgba(116,169,230,.22); border-radius: 8px; font-size: 8px; }
 @media (max-width: 440px) { .git-center-reflog-row { align-items: flex-start; flex-direction: column; } .git-center-reflog-row button { max-width: 100%; } }
+
+/* Refined explorer tree: quiet VS Code-style hierarchy, compact labels and rows. */
+.hye-editor-shell .workspace-root-row {
+  display: flex; align-items: center; gap: 7px; min-height: 30px;
+  padding: 0 10px; color: #d5deea; border-bottom: 1px solid rgba(145,160,180,.10);
+  font-size: 10.5px; font-weight: 650; letter-spacing: .01em;
+}
+.hye-editor-shell .workspace-root-row small {
+  margin-left: auto; color: #697789; font-size: 8px; font-weight: 700; letter-spacing: .09em;
+}
+.hye-editor-shell .tree-node {
+  min-height: 28px !important; padding-top: 1px !important; padding-bottom: 1px !important;
+  padding-right: 7px !important; border-radius: 5px; color: #c3ccd8;
+}
+.hye-editor-shell .tree-node .tree-guides i {
+  width: 10px; flex-basis: 10px;
+}
+.hye-editor-shell .tree-node .tree-guides i::before {
+  left: 4px; border-left: 1px solid rgba(151,169,190,.22);
+}
+.hye-editor-shell .tree-node .tree-guides i.guide-last::before { bottom: 50%; }
+.hye-editor-shell .tree-node .tree-guides i.guide-last::after {
+  left: 4px; width: 6px; border-top: 1px solid rgba(151,169,190,.22);
+}
+.hye-editor-shell .tree-node > div[style*="cursor: pointer"] { gap: 5px !important; }
+.hye-editor-shell .tree-node > div[style*="cursor: pointer"] > span {
+  font-size: 10.5px !important; line-height: 1.25;
+}
+.hye-editor-shell .tree-node .tree-toggle { width: 13px; min-width: 13px; height: 20px; }
+.hye-editor-shell .tree-node .tree-action { min-width: 21px; min-height: 21px; opacity: .55; }
+.hye-editor-shell .tree-node:hover .tree-action,
+.hye-editor-shell .tree-node:focus-within .tree-action { opacity: 1; }
+.hye-editor-shell .tree-node.active { background: rgba(55,116,190,.22) !important; color: #e5f1ff; box-shadow: inset 2px 0 0 #68aaf3; }
+.hye-editor-shell .tree-temporary-group .tree-item { min-height: 27px; padding-top: 3px !important; padding-bottom: 3px !important; gap: 5px !important; }
+.hye-editor-shell .tree-temporary-group .tree-item > span { font-size: 10.5px !important; }
+.hye-editor-shell .tree-group-label { padding: 6px 10px 4px; font-size: 8px; letter-spacing: .12em; color: #8298b4; }
+/* Keep custom-keyboard taps from moving focus away from Monaco. */
+.hye-editor-shell .coding-keyboard button { -webkit-tap-highlight-color: transparent; user-select: none; }

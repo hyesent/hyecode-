@@ -315,6 +315,8 @@ const HyeEditorCore = () => {
   const [previewViewport, setPreviewViewport] = useState('responsive')
   const [problemFilter, setProblemFilter] = useState('all')
   const [showCodingKeyboard, setShowCodingKeyboard] = useState(false)
+  const showCodingKeyboardRef = useRef(showCodingKeyboard)
+  showCodingKeyboardRef.current = showCodingKeyboard
   const [keyboardMode, setKeyboardMode] = useState('abc')
   const [keyboardShift, setKeyboardShift] = useState(false)
   const [svgPreview, setSvgPreview] = useState(false)
@@ -422,17 +424,15 @@ const HyeEditorCore = () => {
     input.setAttribute('inputmode', showCodingKeyboard ? 'none' : 'text')
     input.setAttribute('enterkeyhint', 'enter')
     input.setAttribute('autocomplete', 'off')
-    if (showCodingKeyboard) {
-      input.blur()
-      const focusTimer = window.setTimeout(() => {
-        editorRef.current?.focus()
-        if (Capacitor.isNativePlatform()) KeyboardBridge.hide().catch(() => {})
-      }, 60)
-      return () => window.clearTimeout(focusTimer)
-    }
-    if (Capacitor.isNativePlatform()) {
-      const showTimer = window.setTimeout(() => KeyboardBridge.show().catch(() => {}), 90)
-      return () => window.clearTimeout(showTimer)
+    input.setAttribute('autocorrect', 'off')
+    input.setAttribute('autocapitalize', 'off')
+    // Do not blur/refocus Monaco here: that races Android's IME and can reopen Gboard.
+    // Suppress the native IME at the actual input element; dismiss it once if it was
+    // already visible when the custom keyboard was enabled.
+    if (showCodingKeyboard && Capacitor.isNativePlatform()) {
+      KeyboardBridge.hide().catch(() => {})
+    } else if (!showCodingKeyboard && Capacitor.isNativePlatform() && editor.hasTextFocus?.()) {
+      KeyboardBridge.show().catch(() => {})
     }
   }, [showCodingKeyboard, activeId])
   useEffect(() => {
@@ -513,7 +513,12 @@ const HyeEditorCore = () => {
     if (kind === 'error' || kind === 'exception') setPreviewErrors(previous => [...previous, entry.message])
   }
 
-  const handleEditorFocus = () => setIsTyping(true)
+  const handleEditorFocus = () => {
+    // Keep Monaco's hidden input in sync before Android chooses an input method.
+    const input = editorRef.current?.getDomNode?.()?.querySelector?.('textarea.inputarea')
+    if (input) input.setAttribute('inputmode', showCodingKeyboardRef.current ? 'none' : 'text')
+    setIsTyping(true)
+  }
   const handleEditorBlur = () => setIsTyping(false)
   const handleEditorChange = (val) => {
     setFiles(previous => previous.map(file => file.id === activeId ? { ...file, content: val ?? '' , dirty: true } : file))
@@ -1877,8 +1882,8 @@ const HyeEditorCore = () => {
     roots.forEach((item, index) => appendItem(item, 0, [index === roots.length - 1]))
     if (!flatList.length && !files.some(file => file.temporary)) return <div style={{ padding: 16, color: '#8b949e', fontSize: 12 }}>No matching files or folders.</div>
 
-    return (<>{files.some(file => file.temporary) && <div className="tree-temporary-group"><div className="tree-group-label">TEMPORARY & EXTERNAL FILES</div>{files.filter(file => file.temporary).map(file => <div key={file.id} className={`tree-item ${activeId === file.id ? 'active' : ''}`} onClick={() => openWorkspaceFile(file)} style={{display:'flex',alignItems:'center',gap:8,padding:'7px 12px',cursor:'pointer'}}><ExternalLink size={12} color="#79b8ff"/><FileTypeIcon name={file.name} mimeType={file.mimeType}/><span style={{fontSize:12,overflow:'hidden',textOverflow:'ellipsis',flex:1,minWidth:0}}>{file.name}</span><button type="button" className="tree-action" title="Move or save to folder" onClick={event => { event.stopPropagation(); openTemporaryMove(file) }}><Move size={12}/></button><button type="button" className="tree-action tree-action-rename" title="Rename temporary file" onClick={event => { event.stopPropagation(); renameTemporary(file) }}><Edit3 size={12}/></button></div>)}</div>}<div className="workspace-root-row"><FolderOpen size={15}/><span>Workspace</span><small>MAIN FOLDER</small></div>{flatList.map(({ item, depth, ancestorLast }) => (
-      <div key={item.id} data-tree-item-id={item.id} data-tree-directory={item.type === 'directory' ? 'true' : 'false'} data-tree-path={item.path} draggable={!item.temporary} onDragStart={event => { event.dataTransfer.setData('text/hyecode-file-id', item.id); event.dataTransfer.effectAllowed = 'move' }} onDragOver={event => { if (item.type === 'directory') { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setDropTargetId(item.id) } }} onDragLeave={() => setDropTargetId(null)} onDrop={event => { event.preventDefault(); event.stopPropagation(); setDropTargetId(null); const sourceId = event.dataTransfer.getData('text/hyecode-file-id'); const source = files.find(file => file.id === sourceId); if (source && item.type === 'directory') moveItem(source, item.path) }} onTouchStart={event => { if (event.target.closest('button') || item.temporary) return; const touch = event.touches[0]; if (!touch) return; touchDragStartRef.current = { x: touch.clientX, y: touch.clientY }; clearTimeout(touchDragTimerRef.current); touchDragTimerRef.current = window.setTimeout(() => { touchDragRef.current = item; setDropTargetId(item.id); setStatus(`Moving ${item.name} · drop it onto a folder`); }, 480) }} onTouchMove={event => { const touch = event.touches[0]; if (!touch) return; if (!touchDragRef.current) { const start = touchDragStartRef.current; if (start && (Math.abs(touch.clientX - start.x) > 12 || Math.abs(touch.clientY - start.y) > 12)) { clearTimeout(touchDragTimerRef.current); touchDragStartRef.current = null } return } event.preventDefault(); const target = document.elementFromPoint(touch.clientX, touch.clientY)?.closest('[data-tree-directory="true"]'); setDropTargetId(target?.dataset.treeItemId || null) }} onTouchEnd={event => { clearTimeout(touchDragTimerRef.current); touchDragStartRef.current = null; if (!touchDragRef.current) return; const touch = event.changedTouches[0]; const target = touch ? document.elementFromPoint(touch.clientX, touch.clientY)?.closest('[data-tree-directory="true"]') : null; const source = touchDragRef.current; touchDragRef.current = null; setDropTargetId(null); suppressTreeClickRef.current = true; window.setTimeout(() => { suppressTreeClickRef.current = false }, 350); if (target?.dataset.treePath && source.id !== target.dataset.treeItemId) moveItem(source, target.dataset.treePath); else setStatus('Move cancelled · drop onto a destination folder') }} onTouchCancel={() => { clearTimeout(touchDragTimerRef.current); touchDragStartRef.current = null; touchDragRef.current = null; setDropTargetId(null) }} className={`tree-item tree-node ${activeId === item.id ? 'active' : ''} ${dropTargetId === item.id ? 'drop-target' : ''}`} style={{ display: 'flex', alignItems: 'center', gap: 5, paddingLeft: 7, minHeight: 34 }}>
+    return (<>{files.some(file => file.temporary) && <div className="tree-temporary-group"><div className="tree-group-label">TEMPORARY & EXTERNAL FILES</div>{files.filter(file => file.temporary).map(file => <div key={file.id} className={`tree-item ${activeId === file.id ? 'active' : ''}`} onClick={() => openWorkspaceFile(file)} style={{display:'flex',alignItems:'center',gap:8,padding:'7px 12px',cursor:'pointer'}}><ExternalLink size={12} color="#79b8ff"/><FileTypeIcon name={file.name} mimeType={file.mimeType}/><span style={{fontSize:12,overflow:'hidden',textOverflow:'ellipsis',flex:1,minWidth:0}}>{file.name}</span><button type="button" className="tree-action" title="Move or save to folder" onClick={event => { event.stopPropagation(); openTemporaryMove(file) }}><Move size={12}/></button><button type="button" className="tree-action tree-action-rename" title="Rename temporary file" onClick={event => { event.stopPropagation(); renameTemporary(file) }}><Edit3 size={12}/></button></div>)}</div>}<div className="workspace-root-row"><FolderOpen size={13}/><span>Workspace</span><small>MAIN FOLDER</small></div>{flatList.map(({ item, depth, ancestorLast }) => (
+      <div key={item.id} data-tree-item-id={item.id} data-tree-directory={item.type === 'directory' ? 'true' : 'false'} data-tree-path={item.path} draggable={!item.temporary} onDragStart={event => { event.dataTransfer.setData('text/hyecode-file-id', item.id); event.dataTransfer.effectAllowed = 'move' }} onDragOver={event => { if (item.type === 'directory') { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setDropTargetId(item.id) } }} onDragLeave={() => setDropTargetId(null)} onDrop={event => { event.preventDefault(); event.stopPropagation(); setDropTargetId(null); const sourceId = event.dataTransfer.getData('text/hyecode-file-id'); const source = files.find(file => file.id === sourceId); if (source && item.type === 'directory') moveItem(source, item.path) }} onTouchStart={event => { if (event.target.closest('button') || item.temporary) return; const touch = event.touches[0]; if (!touch) return; touchDragStartRef.current = { x: touch.clientX, y: touch.clientY }; clearTimeout(touchDragTimerRef.current); touchDragTimerRef.current = window.setTimeout(() => { touchDragRef.current = item; setDropTargetId(item.id); setStatus(`Moving ${item.name} · drop it onto a folder`); }, 480) }} onTouchMove={event => { const touch = event.touches[0]; if (!touch) return; if (!touchDragRef.current) { const start = touchDragStartRef.current; if (start && (Math.abs(touch.clientX - start.x) > 12 || Math.abs(touch.clientY - start.y) > 12)) { clearTimeout(touchDragTimerRef.current); touchDragStartRef.current = null } return } event.preventDefault(); const target = document.elementFromPoint(touch.clientX, touch.clientY)?.closest('[data-tree-directory="true"]'); setDropTargetId(target?.dataset.treeItemId || null) }} onTouchEnd={event => { clearTimeout(touchDragTimerRef.current); touchDragStartRef.current = null; if (!touchDragRef.current) return; const touch = event.changedTouches[0]; const target = touch ? document.elementFromPoint(touch.clientX, touch.clientY)?.closest('[data-tree-directory="true"]') : null; const source = touchDragRef.current; touchDragRef.current = null; setDropTargetId(null); suppressTreeClickRef.current = true; window.setTimeout(() => { suppressTreeClickRef.current = false }, 350); if (target?.dataset.treePath && source.id !== target.dataset.treeItemId) moveItem(source, target.dataset.treePath); else setStatus('Move cancelled · drop onto a destination folder') }} onTouchCancel={() => { clearTimeout(touchDragTimerRef.current); touchDragStartRef.current = null; touchDragRef.current = null; setDropTargetId(null) }} className={`tree-item tree-node ${activeId === item.id ? 'active' : ''} ${dropTargetId === item.id ? 'drop-target' : ''}`} style={{ display: 'flex', alignItems: 'center', gap: 4, paddingLeft: 5, minHeight: 29 }}>
         <span className="tree-guides">{Array.from({length: depth}, (_, index) => <i key={index} className={ancestorLast[index] ? 'guide-last' : ''} />)}</span>
         {item.type === 'directory' ? (
           <button type="button" aria-label={expandedFolders.has(normalized(item.path)) ? `Collapse ${item.name}` : `Expand ${item.name}`} title="Expand/collapse" className="tree-toggle" style={{ padding: 2, border: 0, background: 'transparent', color: '#ccc' }} onClick={() => { setSelectedFolder(item.path); setExpandedFolders(prev => { const next = new Set(prev); const k = normalized(item.path); next.has(k) ? next.delete(k) : next.add(k); return next; }) }}>
@@ -1897,7 +1902,7 @@ const HyeEditorCore = () => {
           } 
         }}>
           {item.type === 'directory' ? (expandedFolders.has(normalized(item.path)) ? <FolderOpen size={14} color="#d6a64b" /> : <FolderClosed size={14} color="#d6a64b" />) : <FileTypeIcon name={item.name} mimeType={item.mimeType} size={14} />}
-          <span style={{ whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden', fontSize: 12 }}>{item.name}{item.dirty ? ' •' : ''}</span>
+          <span style={{ whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden', fontSize: 10.5, lineHeight: 1.25 }}>{item.name}{item.dirty ? ' •' : ''}</span>
         </div>
         <div className="tree-actions" style={{ display: 'flex', gap: 3, flexShrink: 0 }}>
           {item.type === 'directory' && <><button type="button" className="tree-action tree-action-create" aria-label={`New file inside ${item.name}`} title="New file" onClick={() => { setSelectedFolder(item.path); setNewItemType('file'); setNewItemName(''); setActiveOverlay('newItem') }}><Plus size={13} /></button><button type="button" className="tree-action tree-action-create" aria-label={`New folder inside ${item.name}`} title="New folder" onClick={() => { setSelectedFolder(item.path); setNewItemType('folder'); setNewItemName(''); setActiveOverlay('newItem') }}><FolderPlus size={13} /></button></>}
@@ -2026,7 +2031,7 @@ const HyeEditorCore = () => {
         ) : <Editor path={`file:///hyecode/${encodeURIComponent(String(activeFile.id || activeFile.path || activeFile.name))}`} language={languageForFile(activeFile.name)} value={activeFile.content} onChange={handleEditorChange} onMount={handleEditorMount} theme="pure-black" options={{ minimap: { enabled: showMinimap }, fontSize: 12, lineHeight: 1.4, wordWrap: wordWrap ? 'on' : 'off', scrollBeyondLastLine: false, automaticLayout: true, padding: { top: 8, left: 0, right: 2 }, readOnly: false, acceptSuggestionOnCommitCharacter: false, acceptSuggestionOnEnter: 'off', lineNumbersMinChars: 2, lineDecorationsWidth: 2, glyphMargin: false, quickSuggestions: { other: true, comments: false, strings: true }, suggestOnTriggerCharacters: true, tabCompletion: 'on', parameterHints: { enabled: true }, bracketPairColorization: { enabled: true }, guides: { bracketPairs: true, indentation: true }, folding: true, formatOnPaste: true, scrollbar: { horizontal: 'auto', vertical: 'auto', alwaysConsumeMouseWheel: false } }} />
         ) : <div className="empty-state"><p>Select a file to start coding</p><button className="pill" onClick={() => setActiveOverlay('tree')}><FolderTree size={14}/> Open Explorer</button></div>}
       </div>
-      {showCodingKeyboard && activeFile && !['image','audio','video','pdf','archive'].includes(activeFile.mediaKind || mediaKindForFile(activeFile.name)) && <div className="coding-keyboard">
+      {showCodingKeyboard && activeFile && !['image','audio','video','pdf','archive'].includes(activeFile.mediaKind || mediaKindForFile(activeFile.name)) && <div className="coding-keyboard" onMouseDown={event => { if (event.target.closest("button")) event.preventDefault() }} onTouchStart={event => { if (event.target.closest("button")) event.preventDefault() }}>
         <div className="coding-keyboard-tools">
           <button title="Undo" onClick={() => editorRef.current?.trigger('keyboard','undo',null)}><Undo2 size={16}/></button><button title="Redo" onClick={() => editorRef.current?.trigger('keyboard','redo',null)}><Redo2 size={16}/></button>
           <button title="Copy selection to Hyecode Clipboard" onClick={() => copyCurrentSelection(false)}><Copy size={16}/></button><button title="Cut selection to Hyecode Clipboard" onClick={() => copyCurrentSelection(true)}><ScissorsFallback/></button><button title="Paste from Hyecode Clipboard" onClick={() => pasteInternalClipboard()}><ClipboardList size={16}/></button>
