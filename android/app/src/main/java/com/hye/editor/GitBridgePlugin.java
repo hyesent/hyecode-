@@ -7,6 +7,11 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import android.net.Uri;
+import android.os.Environment;
+import android.os.Build;
+import android.provider.DocumentsContract;
+
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.api.PullResult;
 import org.eclipse.jgit.api.PushCommand;
@@ -67,11 +72,49 @@ public class GitBridgePlugin extends Plugin {
     }
 
     private File directory(PluginCall call) throws Exception {
-        String path = call.getString("path");
-        if (path == null || path.trim().isEmpty()) throw new IllegalArgumentException("A workspace path is required.");
-        File folder = new File(path).getCanonicalFile();
-        if (!folder.exists() || !folder.isDirectory()) throw new IllegalArgumentException("The selected workspace folder does not exist or is not a directory.");
-        return folder;
+        String raw = call.getString("path");
+        if (raw == null || raw.trim().isEmpty()) throw new IllegalArgumentException("A workspace path is required.");
+        String path = raw.trim();
+        List<File> candidates = new ArrayList<>();
+        File storageRoot = Environment.getExternalStorageDirectory();
+
+        // Accept a persisted Android Storage Access Framework tree URI as well as
+        // the ordinary filesystem path used by the editor and JGit.
+        if (path.startsWith("content://")) {
+            try {
+                Uri uri = Uri.parse(path);
+                String documentId = DocumentsContract.getTreeDocumentId(uri);
+                if (documentId.startsWith("primary:")) {
+                    String relative = documentId.substring("primary:".length()).replaceFirst("^/+", "");
+                    candidates.add(relative.isEmpty() ? storageRoot : new File(storageRoot, relative));
+                }
+            } catch (Exception ignored) { }
+        }
+        if (path.startsWith("primary:")) {
+            candidates.add(new File(storageRoot, path.substring("primary:".length()).replaceFirst("^/+", "")));
+        }
+        candidates.add(new File(path));
+        if (path.startsWith("/sdcard/")) candidates.add(new File(storageRoot, path.substring("/sdcard/".length())));
+        if (path.startsWith("/storage/emulated/0/")) candidates.add(new File(storageRoot, path.substring("/storage/emulated/0/".length())));
+        if (!new File(path).isAbsolute() && !path.startsWith("content://")) candidates.add(new File(storageRoot, path));
+
+        boolean allFilesAccessRequired = false;
+        for (File candidate : candidates) {
+            try {
+                File folder = candidate.getCanonicalFile();
+                String storagePath = storageRoot.getCanonicalPath();
+                String resolvedPath = folder.getCanonicalPath();
+                boolean inSharedStorage = resolvedPath.equals(storagePath) || resolvedPath.startsWith(storagePath + File.separator);
+                if (inSharedStorage && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+                    allFilesAccessRequired = true;
+                    continue;
+                }
+                if (folder.exists() && folder.isDirectory() && folder.canRead() && folder.canWrite()) return folder;
+            } catch (Exception ignored) { }
+        }
+        if (allFilesAccessRequired) throw new IllegalStateException("Android file-management access is required for Git operations in shared folders. Enable Allow access to manage all files for Hyecode in Android Settings, then reopen Git Center.");
+        File attempted = candidates.isEmpty() ? new File(path) : candidates.get(0);
+        throw new IllegalArgumentException("Hyecode received the folder selection but Android could not resolve it to a readable directory (" + attempted.getAbsolutePath() + "). Reopen the folder using Open Folder and grant read/write access to that location.");
     }
 
     private Git openGit(PluginCall call) throws Exception {

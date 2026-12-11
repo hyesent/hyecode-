@@ -28,7 +28,7 @@ import java.util.concurrent.Executors;
 @CapacitorPlugin(name = "GitHubAuth")
 public class GitHubAuthPlugin extends Plugin {
     // Register a GitHub App, enable Device Flow, then replace this value with its client ID.
-    private static final String CLIENT_ID = "REPLACE_WITH_GITHUB_APP_CLIENT_ID";
+    private static final String CLIENT_ID = "Iv23IikeB2yDEyfhWBUW";
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private GitHubCredentialStore store;
 

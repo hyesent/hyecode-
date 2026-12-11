@@ -3,6 +3,8 @@ package com.hye.editor
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.os.Environment
+import java.io.File
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
@@ -44,10 +46,17 @@ class ProjectFolderPlugin : Plugin() {
         val documentId = try { DocumentsContract.getTreeDocumentId(uri) } catch (_: Exception) { "" }
         if (documentId.startsWith("primary:")) {
             val relative = documentId.removePrefix("primary:").trim('/')
-            val path = if (relative.isBlank()) "/storage/emulated/0" else "/storage/emulated/0/$relative"
-            call.resolve(JSObject().put("path", path).put("uri", uri.toString()))
+            val storageRoot = Environment.getExternalStorageDirectory()
+            val folder = if (relative.isBlank()) storageRoot else File(storageRoot, relative)
+            val canonical = try { folder.canonicalFile } catch (_: Exception) { folder.absoluteFile }
+            val displayName = canonical.name.ifBlank { "Internal storage" }
+            if (!canonical.exists() || !canonical.isDirectory || !canonical.canRead()) {
+                call.reject("Android selected $displayName, but its shared-storage path is not currently accessible. Enable Hyecode's file-management permission and select the folder again.")
+                return
+            }
+            call.resolve(JSObject().put("path", canonical.absolutePath).put("name", displayName).put("uri", uri.toString()))
         } else {
-            call.reject("Please choose a folder in shared device storage, such as Internal storage or a folder inside it.")
+            call.reject("This storage provider does not expose a normal filesystem path that JGit can safely operate on. Choose a folder under Internal storage.")
         }
     }
 }
