@@ -59,7 +59,9 @@ public class GitHubAuthPlugin extends Plugin {
         StringBuilder text = new StringBuilder();
         if (stream != null) try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) { String line; while ((line = reader.readLine()) != null) text.append(line); }
         connection.disconnect();
-        JSONObject json = text.length() == 0 ? new JSONObject() : new JSONObject(text.toString());
+        JSONObject json;
+        try { json = text.length() == 0 ? new JSONObject() : new JSONObject(text.toString()); }
+        catch (org.json.JSONException notObject) { json = new JSONObject(); json.put("_raw_body", text.toString()); }
         json.put("_http_status", status);
         return json;
     }
@@ -77,7 +79,7 @@ public class GitHubAuthPlugin extends Plugin {
             requireClientId();
             // offline_access opts this GitHub App into refresh tokens, allowing the
             // encrypted Android credential to survive the short-lived access token.
-            JSONObject data = request("https://github.com/login/device/code", "POST", form("client_id", CLIENT_ID, "scope", "offline_access"), null);
+            JSONObject data = request("https://github.com/login/device/code", "POST", form("client_id", CLIENT_ID, "scope", "offline_access read:user user:email"), null);
             String deviceCode = data.optString("device_code", "");
             String oauthError = data.optString("error", "");
             int httpStatus = data.optInt("_http_status", 0);
@@ -141,7 +143,67 @@ public class GitHubAuthPlugin extends Plugin {
     }
     @PluginMethod public void clearCredential(PluginCall call) { work(call, () -> { store.clear(); JSObject result = new JSObject(); result.put("cleared", true); return result; }); }
     @PluginMethod public void getUser(PluginCall call) {
-        work(call, () -> { String token = getUsableToken(getContext()); if (token == null) token = call.getString("token"); if (token == null) throw new IllegalStateException("Connect GitHub first."); JSONObject user = request("https://api.github.com/user", "GET", null, token); if (user.optInt("_http_status") != 200) throw new IllegalStateException("GitHub authentication expired or was revoked."); JSObject result = new JSObject(); result.put("login", user.optString("login")); result.put("id", user.optLong("id")); result.put("name", user.optString("name")); return result; });
+        work(call, () -> {
+            String token = getUsableToken(getContext());
+            if (token == null) token = call.getString("token");
+            if (token == null || token.trim().isEmpty()) throw new IllegalStateException("Connect GitHub first.");
+
+            JSONObject user = request("https://api.github.com/user", "GET", null, token.trim());
+            if (user.optInt("_http_status") != 200) throw new IllegalStateException("GitHub authentication expired or was revoked.");
+
+            String login = user.optString("login", "").trim();
+            String displayName = user.optString("name", "").trim();
+            if (displayName.isEmpty()) displayName = login;
+
+            String email = "";
+            String emailSource = "missing";
+            boolean emailVerified = false;
+            boolean emailPermission = false;
+            JSONObject emailResponse = request("https://api.github.com/user/emails", "GET", null, token.trim());
+            int emailStatus = emailResponse.optInt("_http_status");
+            if (emailStatus == 200) {
+                emailPermission = true;
+                JSONArray addresses = emailResponse.optJSONArray("emails");
+                // The endpoint normally returns an array directly, not an object.
+                if (addresses == null) {
+                    try {
+                        JSONArray direct = new JSONArray(emailResponse.optString("_raw_body", "[]"));
+                        addresses = direct;
+                    } catch (Exception ignored) { }
+                }
+                if (addresses != null) {
+                    JSONObject primaryVerified = null;
+                    JSONObject anyVerified = null;
+                    for (int i = 0; i < addresses.length(); i++) {
+                        JSONObject candidate = addresses.optJSONObject(i);
+                        if (candidate == null || !candidate.optBoolean("verified", false)) continue;
+                        if (anyVerified == null) anyVerified = candidate;
+                        if (candidate.optBoolean("primary", false)) { primaryVerified = candidate; break; }
+                    }
+                    JSONObject selected = primaryVerified != null ? primaryVerified : anyVerified;
+                    if (selected != null) {
+                        email = selected.optString("email", "").trim();
+                        emailVerified = !email.isEmpty();
+                        emailSource = primaryVerified != null ? "verified-primary" : "verified";
+                    }
+                }
+            }
+            if (email.isEmpty()) {
+                String publicEmail = user.optString("email", "").trim();
+                if (!publicEmail.equals("null")) email = publicEmail;
+                if (!email.isEmpty()) emailSource = "public-profile";
+            }
+
+            JSObject result = new JSObject();
+            result.put("login", login);
+            result.put("id", user.optLong("id"));
+            result.put("name", displayName);
+            result.put("email", email);
+            result.put("emailVerified", emailVerified);
+            result.put("emailSource", emailSource);
+            result.put("emailPermission", emailPermission);
+            return result;
+        });
     }
     @PluginMethod public void listRepos(PluginCall call) {
         work(call, () -> { String token = getUsableToken(getContext()); if (token == null) token = call.getString("token"); if (token == null) throw new IllegalStateException("Connect GitHub first."); JSONObject unused = new JSONObject(); HttpURLConnection c = (HttpURLConnection)new URL("https://api.github.com/user/repos?sort=updated&per_page=100&visibility=all").openConnection(); c.setRequestProperty("Authorization", "Bearer " + token); c.setRequestProperty("Accept", "application/vnd.github+json"); c.setRequestProperty("X-GitHub-Api-Version", "2022-11-28"); c.setRequestProperty("User-Agent", "Hyecode-Android"); int status = c.getResponseCode(); InputStream s = status >= 200 && status < 300 ? c.getInputStream() : c.getErrorStream(); StringBuilder b = new StringBuilder(); if (s != null) try (BufferedReader r = new BufferedReader(new InputStreamReader(s, StandardCharsets.UTF_8))) { String line; while ((line = r.readLine()) != null) b.append(line); } c.disconnect(); if (status != 200) throw new IllegalStateException("Could not load GitHub repositories (HTTP " + status + ")."); JSONArray repos = new JSONArray(b.toString()); JSObject result = new JSObject(); result.put("repositories", repos); return result; });

@@ -387,13 +387,37 @@ public class GitBridgePlugin extends Plugin {
                 Repository repo = git.getRepository();
                 String name = repo.getConfig().getString("user", null, "name");
                 String email = repo.getConfig().getString("user", null, "email");
-                if (name == null || name.trim().isEmpty() || email == null || email.trim().isEmpty()) {
-                    name = call.getString("name"); email = call.getString("email");
-                    if (name == null || name.trim().isEmpty() || email == null || email.trim().isEmpty()) throw new IllegalStateException("Git author identity is missing. Set user.name and user.email before committing.");
-                    repo.getConfig().setString("user", null, "name", name.trim());
-                    repo.getConfig().setString("user", null, "email", email.trim());
-                    repo.getConfig().save();
+                boolean saveIdentity = false;
+
+                // Preserve any repository-specific identity. The app-level identity is
+                // only a fallback for fields that are genuinely missing in this repo.
+                if (name == null || name.trim().isEmpty()) {
+                    String preferredName = call.getString("name");
+                    if (preferredName != null && !preferredName.trim().isEmpty()) {
+                        name = preferredName.trim();
+                        repo.getConfig().setString("user", null, "name", name);
+                        saveIdentity = true;
+                    }
+                } else {
+                    name = name.trim();
                 }
+                if (email == null || email.trim().isEmpty()) {
+                    String preferredEmail = call.getString("email");
+                    if (preferredEmail != null && !preferredEmail.trim().isEmpty()) {
+                        email = preferredEmail.trim();
+                        repo.getConfig().setString("user", null, "email", email);
+                        saveIdentity = true;
+                    }
+                } else {
+                    email = email.trim();
+                }
+                if (name == null || name.trim().isEmpty() || email == null || email.trim().isEmpty()) {
+                    throw new IllegalStateException("Git author identity is incomplete. Set both a Git author name and email in Hyecode Git Identity before committing.");
+                }
+                if (!android.util.Patterns.EMAIL_ADDRESS.matcher(email).matches()) {
+                    throw new IllegalStateException("The configured Git author email is not a valid email address. Correct it in Git Identity before committing.");
+                }
+                if (saveIdentity) repo.getConfig().save();
                 Status status = git.status().call();
                 if (status.getAdded().isEmpty() && status.getChanged().isEmpty() && status.getRemoved().isEmpty()) throw new IllegalStateException("There is nothing staged to commit. Stage changes first.");
                 git.commit().setMessage(message.trim()).setAuthor(new PersonIdent(name, email)).setCommitter(new PersonIdent(name, email)).call();
@@ -432,8 +456,14 @@ public class GitBridgePlugin extends Plugin {
                 Repository repo = git.getRepository();
                 String name = call.getString("name");
                 String email = call.getString("email");
-                if (name != null) repo.getConfig().setString("user", null, "name", name.trim());
-                if (email != null) repo.getConfig().setString("user", null, "email", email.trim());
+                if (name != null) {
+                    if (name.trim().isEmpty()) throw new IllegalArgumentException("Git author name cannot be blank.");
+                    repo.getConfig().setString("user", null, "name", name.trim());
+                }
+                if (email != null) {
+                    if (email.trim().isEmpty() || !android.util.Patterns.EMAIL_ADDRESS.matcher(email.trim()).matches()) throw new IllegalArgumentException("Enter a valid Git author email address.");
+                    repo.getConfig().setString("user", null, "email", email.trim());
+                }
                 repo.getConfig().save();
             }
             JSObject result = inspectFolder(directory(call));

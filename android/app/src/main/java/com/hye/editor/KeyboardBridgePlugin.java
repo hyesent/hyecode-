@@ -3,6 +3,10 @@ package com.hye.editor;
 import android.content.Context;
 import android.view.View;
 import android.view.inputmethod.InputMethodManager;
+import android.os.Build;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -17,21 +21,35 @@ public class KeyboardBridgePlugin extends Plugin {
             try {
                 View target = getActivity().getCurrentFocus();
                 if (target == null) target = getActivity().getWindow().getDecorView();
+                Window window = getActivity().getWindow();
                 InputMethodManager manager = (InputMethodManager) getActivity().getSystemService(Context.INPUT_METHOD_SERVICE);
-                if (manager != null) {
-                    // Zero flags are the cross-version default. HIDE_NOT_ALWAYS has no
-                    // effect on newer Android releases, so do not use that deprecated flag.
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    WindowInsetsController controller = window.getInsetsController();
+                    if (controller != null) {
+                        if (show) controller.show(WindowInsets.Type.ime());
+                        else controller.hide(WindowInsets.Type.ime());
+                    }
+                }
+
+                if (manager != null && target != null) {
                     if (show) {
-                        manager.showSoftInput(target, 0);
+                        manager.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT);
                     } else {
-                        View decor = getActivity().getWindow().getDecorView();
                         android.os.IBinder token = target.getWindowToken();
-                        if (token == null) token = decor.getWindowToken();
+                        if (token == null) token = window.getDecorView().getWindowToken();
                         if (token != null) manager.hideSoftInputFromWindow(token, 0);
                     }
                 }
+
                 JSObject result = new JSObject();
-                result.put("visible", show);
+                result.put("requestedVisible", show);
+                // On Android 11+ expose the current inset snapshot separately from
+                // the requested action. IME visibility transitions are asynchronous.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    android.view.WindowInsets insets = window.getDecorView().getRootWindowInsets();
+                    if (insets != null) result.put("currentlyVisible", insets.isVisible(WindowInsets.Type.ime()));
+                }
                 call.resolve(result);
             } catch (Exception error) {
                 call.reject(error.getMessage() == null ? "Android keyboard state could not be changed." : error.getMessage());
