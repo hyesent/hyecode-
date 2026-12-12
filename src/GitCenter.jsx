@@ -51,7 +51,7 @@ function operationResponse(action, result) {
   return `${result.message || 'Git operation completed.'}${extras ? `\n${extras}` : ''}\n\n${statusResponse(result)}`
 }
 
-export default function GitCenter({ workspacePath, githubToken, githubUser, githubRepos = [], onClose, onOpenGitHub }) {
+export default function GitCenter({ workspacePath, githubToken, githubUser, githubRepos = [], gitIdentity = {}, onSaveGitIdentity, onClose, onOpenGitHub }) {
   const [snapshot, setSnapshot] = useState(null)
   const [busy, setBusy] = useState(false)
   const [command, setCommand] = useState('')
@@ -61,10 +61,13 @@ export default function GitCenter({ workspacePath, githubToken, githubUser, gith
   const [pendingConfirmation, setPendingConfirmation] = useState(null)
   const [selectedRepo, setSelectedRepo] = useState('')
   const [message, setMessage] = useState('')
+  const [identityName, setIdentityName] = useState(() => String(gitIdentity?.name || githubUser?.name || githubUser?.login || ''))
+  const [identityEmail, setIdentityEmail] = useState(() => String(gitIdentity?.email || githubUser?.email || ''))
+  const [identityExpanded, setIdentityExpanded] = useState(() => !gitIdentity?.name || !gitIdentity?.email)
   const inputRef = useRef(null)
   const endRef = useRef(null)
   const nativeAvailable = Capacitor.isNativePlatform()
-  const guidance = useMemo(() => getGitGuidance(snapshot, { error: lastError, lastCommand }), [snapshot, lastError, lastCommand])
+  const guidance = useMemo(() => getGitGuidance(snapshot, { error: lastError, lastCommand, gitIdentity }), [snapshot, lastError, lastCommand, gitIdentity])
 
   useEffect(() => {
     const stored = safeReadHistory(workspacePath)
@@ -75,6 +78,11 @@ export default function GitCenter({ workspacePath, githubToken, githubUser, gith
   }, [workspacePath])
 
   useEffect(() => { safeWriteHistory(workspacePath, history) }, [workspacePath, history])
+  useEffect(() => {
+    setIdentityName(String(gitIdentity?.name || githubUser?.name || githubUser?.login || ''))
+    setIdentityEmail(String(gitIdentity?.email || githubUser?.email || ''))
+    if (!gitIdentity?.name || !gitIdentity?.email) setIdentityExpanded(true)
+  }, [gitIdentity?.name, gitIdentity?.email, githubUser?.name, githubUser?.email, githubUser?.login])
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }) }, [history.length, busy])
 
   const appendEntry = (cmd, response, ok = true, extra = {}) => {
@@ -84,6 +92,18 @@ export default function GitCenter({ workspacePath, githubToken, githubUser, gith
     setHistory(previous => [...previous, { id, kind: 'command', command: safeCommand, response: safeResponse, ok, error: !ok, createdAt: Date.now(), ...extra }].slice(-40))
     setLastCommand(safeCommand)
     setLastError(ok ? '' : safeResponse)
+  }
+
+  const saveIdentity = () => {
+    const name = identityName.trim()
+    const email = identityEmail.trim()
+    if (!name) { setMessage('Enter the name you want recorded as the Git author.'); setIdentityExpanded(true); return }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { setMessage('Enter a valid commit email. A verified GitHub address or GitHub noreply address is suitable.'); setIdentityExpanded(true); return }
+    onSaveGitIdentity?.({ name, email })
+    setIdentityName(name)
+    setIdentityEmail(email)
+    setIdentityExpanded(false)
+    setMessage('Default Git identity saved. Existing repository-specific identities will be preserved.')
   }
 
   const inspect = async () => {
@@ -119,6 +139,10 @@ export default function GitCenter({ workspacePath, githubToken, githubUser, gith
 
   const runParsed = async parsed => {
     const args = { path: workspacePath, token: githubToken, ...(parsed.payload || {}) }
+    if (parsed.action === 'commit') {
+      if (gitIdentity?.name) args.name = gitIdentity.name
+      if (gitIdentity?.email) args.email = gitIdentity.email
+    }
     switch (parsed.action) {
       case 'init': return GitBridge.init(args)
       case 'inspect': return GitBridge.inspect(args)
@@ -149,6 +173,16 @@ export default function GitCenter({ workspacePath, githubToken, githubUser, gith
       appendEntry(raw, parsed.reason, false, { category: 'input' })
       setMessage('Command was not executed.')
       return
+    }
+    if (parsed.action === 'commit' && snapshot?.repoExists) {
+      const effectiveName = snapshot.userName || gitIdentity?.name
+      const effectiveEmail = snapshot.userEmail || gitIdentity?.email
+      if (!effectiveName || !effectiveEmail) {
+        setIdentityExpanded(true)
+        setMessage('Git needs both an author name and email. Complete Git Identity below; your current project identity will not be overwritten.')
+        appendEntry(raw, 'Commit was not attempted because the author identity is incomplete.', false, { errorKind: 'identity' })
+        return
+      }
     }
     if (parsed.requiresConfirmation && !confirmed) {
       setPendingConfirmation(parsed)
@@ -242,6 +276,33 @@ ${statusResponse(fetched)}`, true)
         </div>}
 
         <main className="git-center-main">
+          <section className="git-center-glass" style={{ padding: 13, display: 'grid', gap: 9 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <div style={{ minWidth: 0 }}>
+                <strong style={{ fontSize: 12 }}>Git author identity</strong>
+                <p style={{ margin: '4px 0 0', color: '#8f9baa', fontSize: 10, lineHeight: 1.45 }}>
+                  {gitIdentity?.name && gitIdentity?.email
+                    ? `Default: ${gitIdentity.name} · ${gitIdentity.email}`
+                    : 'Set this once. Git will use it only when a repository has no local author value.'}
+                </p>
+              </div>
+              <button type="button" className="git-center-identity-toggle" style={{ flex: '0 0 auto', padding: '7px 9px', color: '#d9e8fa', background: 'rgba(93,134,183,.12)', border: '1px solid rgba(135,175,222,.2)', borderRadius: 20, fontSize: 9 }} onClick={() => setIdentityExpanded(value => !value)}>{identityExpanded ? 'Close' : 'Edit'}</button>
+            </div>
+            {identityExpanded && <div style={{ display: 'grid', gap: 8 }}>
+              <label style={{ display: 'grid', gap: 4, color: '#9ba8b8', fontSize: 10 }}>Author name
+                <input value={identityName} onChange={event => setIdentityName(event.target.value)} placeholder={githubUser?.name || githubUser?.login || 'Your name'} autoComplete="name" />
+              </label>
+              <label style={{ display: 'grid', gap: 4, color: '#9ba8b8', fontSize: 10 }}>Author email
+                <input type="email" value={identityEmail} onChange={event => setIdentityEmail(event.target.value)} placeholder="name@example.com" autoComplete="email" />
+              </label>
+              {githubUser?.emailSource === 'verified-primary' && <small style={{ color: '#72c99b', fontSize: 10 }}>Imported from your verified primary GitHub email.</small>}
+              {githubUser?.emailPermission === false && <small style={{ color: '#d8b66e', fontSize: 10 }}>GitHub did not provide email access. Grant Email addresses: Read to the token/app, or enter a commit email manually.</small>}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <button type="button" className="primary" onClick={saveIdentity}>Save default identity</button>
+                <small style={{ color: '#778391', fontSize: 9 }}>Commit emails can appear in public history.</small>
+              </div>
+            </div>}
+          </section>
           {guidance.question && <section className={`git-center-glass git-center-question ${guidance.health === 'attention' ? 'attention' : ''}`}>
             <div className="git-center-question-icon"><AlertTriangle size={17}/></div>
             <div className="git-center-question-copy"><strong>{guidance.question.title}</strong><p>{guidance.question.body}</p>

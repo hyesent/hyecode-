@@ -1,4 +1,5 @@
 import { SUGGESTION_CATALOG } from './catalog.js'
+import { parse as parseJavaScript } from '@babel/parser'
 
 const code = value => String(value || '')
 const languageAliases = { js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript', ts: 'typescript', tsx: 'typescript', mts: 'typescript', cts: 'typescript', py: 'python', pyw: 'python', kt: 'kotlin', kts: 'kotlin', htm: 'html', scss: 'scss', sass: 'scss', yml: 'yaml', h: 'c', cc: 'cpp', cxx: 'cpp', hpp: 'cpp', hxx: 'cpp', cs: 'csharp', rs: 'rust', go: 'go', php: 'php', sql: 'sql', vue: 'vue', svelte: 'svelte', md: 'markdown', mdx: 'markdown', jsonc: 'jsonc', tf: 'hcl', sh: 'shell', bash: 'shell', zsh: 'shell', ps1: 'powershell', rb: 'ruby', swift: 'swift', dart: 'dart', gql: 'graphql', graphql: 'graphql', gradle: 'groovy', groovy: 'groovy', lua: 'lua', r: 'r', sol: 'sol', hcl: 'hcl', ex: 'elixir', exs: 'elixir', erl: 'erlang', clj: 'clojure', scala: 'scala', astro: 'astro', proto: 'protobuf', bat: 'bat', cmd: 'bat', toml: 'toml', ini: 'toml', dockerfile: 'dockerfile', makefile: 'makefile', mk: 'makefile' }
@@ -22,7 +23,197 @@ const languageForProjectFile = file => {
   return map[extension] || 'text'
 }
 
-export function collectProjectSymbols(file, content = file?.content || '', language = file?.language || 'javascript') {
+function bindingNames(node, output = []) {
+  if (!node) return output
+  if (node.type === 'Identifier') output.push(node.name)
+  else if (node.type === 'RestElement') bindingNames(node.argument, output)
+  else if (node.type === 'AssignmentPattern') bindingNames(node.left, output)
+  else if (node.type === 'TSParameterProperty') bindingNames(node.parameter, output)
+  else if (node.type === 'ObjectPattern') {
+    for (const property of node.properties || []) {
+      if (property.type === 'RestElement') bindingNames(property.argument, output)
+      else bindingNames(property.value || property.argument, output)
+    }
+  } else if (node.type === 'ArrayPattern') {
+    for (const element of node.elements || []) bindingNames(element, output)
+  }
+  return output
+}
+
+function collectParsedJavaScriptSymbols(file, content, language) {
+  const text = code(content)
+  const isTypeScript = ['typescript','tsx'].includes(language) || /\.(?:ts|tsx|mts|cts)$/i.test(String(file?.name || file?.path || ''))
+  let ast
+  try {
+    const plugins = ['jsx','decorators-legacy','classProperties','classPrivateProperties','classPrivateMethods','dynamicImport','importMeta','topLevelAwait','explicitResourceManagement']
+    if (isTypeScript) plugins.push('typescript')
+    ast = parseJavaScript(text, {
+      sourceType: 'unambiguous',
+      allowAwaitOutsideFunction: true,
+      allowReturnOutsideFunction: true,
+      errorRecovery: true,
+      plugins,
+    })
+  } catch {
+    // A malformed or not-yet-finished file should still receive the conservative fallback.
+    return null
+  }
+
+  const found = new Map()
+  const add = (name, kind, node, exported = false, detail = '') => {
+    const clean = String(name || '').trim()
+    if (!clean || !/^[\w$]+$/.test(clean) || clean === 'default') return
+    const previous = found.get(clean)
+    const row = {
+      name: clean,
+      kind,
+      line: node?.loc?.start?.line || 1,
+      exported: Boolean(exported || previous?.exported),
+      detail: detail || `${kind} · ${language}`,
+      start: Number.isInteger(node?.start) ? node.start : -1,
+      end: Number.isInteger(node?.end) ? node.end : -1,
+    }
+    if (!previous || (exported && !previous.exported)) found.set(clean, row)
+  }
+  const addVariable = (declaration, exported) => {
+    for (const declarator of declaration.declarations || []) {
+      for (const name of bindingNames(declarator.id)) {
+        const initializer = declarator.init
+        const isCallable = initializer && ['ArrowFunctionExpression','FunctionExpression'].includes(initializer.type)
+        // React components conventionally use PascalCase names. Avoid serializing
+        // entire AST subtrees just to look for JSX nodes on every file scan.
+        const kind = /^[A-Z]/.test(name) && isCallable ? 'Component' : isCallable ? 'Function' : 'Variable'
+        add(name, kind, declarator.id, exported, kind === 'Component' ? 'React component' : `${kind} · ${declaration.kind || 'const'}`)
+      }
+    }
+  }
+
+  for (const statement of ast.program.body || []) {
+    let node = statement
+    let exported = false
+    if (statement.type === 'ExportNamedDeclaration') {
+      exported = true
+      node = statement.declaration
+      for (const specifier of statement.specifiers || []) {
+        const local = specifier.exported?.name || specifier.local?.name
+        if (local) add(local, 'Export', specifier, true, 'Named export')
+      }
+      if (!node) continue
+    } else if (statement.type === 'ExportDefaultDeclaration') {
+      exported = true
+      node = statement.declaration
+      if (node?.id?.name) add(node.id.name, node.type === 'ClassDeclaration' ? 'Class' : 'Function', node.id, true, 'Default export')
+      if (node?.type === 'FunctionDeclaration' || node?.type === 'ClassDeclaration') continue
+    }
+
+    if (!node) continue
+    if (node.type === 'VariableDeclaration') addVariable(node, exported)
+    else if (node.type === 'FunctionDeclaration' && node.id?.name) add(node.id.name, 'Function', node.id, exported)
+    else if (node.type === 'ClassDeclaration' && node.id?.name) add(node.id.name, 'Class', node.id, exported)
+    else if (node.type === 'ImportDeclaration') {
+      for (const specifier of node.specifiers || []) if (specifier.local?.name) add(specifier.local.name, 'Import', specifier.local, false, `Imported from ${node.source?.value || 'module'}`)
+    } else if (['TSInterfaceDeclaration','TSTypeAliasDeclaration','TSEnumDeclaration','EnumDeclaration'].includes(node.type) && node.id?.name) {
+      add(node.id.name, 'Type', node.id, exported, `${node.type.replace('TS','')} · ${language}`)
+    } else if (node.type === 'TSDeclareFunction' && node.id?.name) add(node.id.name, 'Function', node.id, exported)
+  }
+  return [...found.values()]
+}
+
+const visibleSymbolCache = new Map()
+function collectVisibleJavaScriptSymbols(file, content, language, cursorOffset) {
+  const text = code(content)
+  const cacheKey = String(file?.id || file?.path || file?.name || 'active')
+  const cached = visibleSymbolCache.get(cacheKey)
+  if (cached && cached.content === text && cached.language === language && cached.cursorOffset === cursorOffset) return cached.rows
+  const isTypeScript = ['typescript','tsx'].includes(language) || /\.(?:ts|tsx|mts|cts)$/i.test(String(file?.name || file?.path || ''))
+  let ast
+  try {
+    const plugins = ['jsx','decorators-legacy','classProperties','classPrivateProperties','classPrivateMethods','dynamicImport','importMeta','topLevelAwait','explicitResourceManagement']
+    if (isTypeScript) plugins.push('typescript')
+    ast = parseJavaScript(text, { sourceType: 'unambiguous', allowAwaitOutsideFunction: true, errorRecovery: true, plugins })
+  } catch { return [] }
+
+  const scopeTypes = new Set(['Program','BlockStatement','FunctionDeclaration','FunctionExpression','ArrowFunctionExpression','ObjectMethod','ClassMethod','ClassPrivateMethod','CatchClause','ForStatement','ForInStatement','ForOfStatement','SwitchStatement','StaticBlock'])
+  const functionTypes = new Set(['FunctionDeclaration','FunctionExpression','ArrowFunctionExpression','ObjectMethod','ClassMethod','ClassPrivateMethod','TSDeclareFunction'])
+  const isNode = value => value && typeof value === 'object' && typeof value.type === 'string' && Number.isInteger(value.start) && Number.isInteger(value.end)
+  let cursorScopes = null
+  const findCursorPath = (node, scopes = []) => {
+    if (!isNode(node) || cursorOffset < node.start || cursorOffset > node.end) return null
+    const next = scopeTypes.has(node.type) ? [...scopes, node] : scopes
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) {
+        for (const child of value) {
+          if (isNode(child) && child.start <= cursorOffset && child.end >= cursorOffset) {
+            const found = findCursorPath(child, next)
+            if (found) return found
+          }
+        }
+      } else if (isNode(value) && value.start <= cursorOffset && value.end >= cursorOffset) {
+        const found = findCursorPath(value, next)
+        if (found) return found
+      }
+    }
+    return next
+  }
+  cursorScopes = new Set(findCursorPath(ast.program) || [])
+  if (!cursorScopes.size) return []
+
+  const found = new Map()
+  const add = (name, kind, node, owner, detail) => {
+    if (!cursorScopes.has(owner) || !node || node.start > cursorOffset) return
+    const clean = String(name || '').trim()
+    if (!clean || !/^[\w$]+$/.test(clean)) return
+    const previous = found.get(clean)
+    const row = { name: clean, kind, line: node.loc?.start?.line || text.slice(0, node.start).split('\n').length, exported: false, detail: detail || `${kind} · current scope`, start: node.start, end: node.end, scope: 'current' }
+    // Keep the closest declaration when a name is shadowed in a nested scope.
+    if (!previous || row.start >= previous.start) found.set(clean, row)
+  }
+  const nearest = (scopes, predicate) => [...scopes].reverse().find(predicate)
+  const visit = (node, scopes = [], parent = null) => {
+    if (!isNode(node)) return
+    const currentScopes = scopeTypes.has(node.type) ? [...scopes, node] : scopes
+    if (node.type === 'VariableDeclaration') {
+      const owner = node.kind === 'var'
+        ? nearest(currentScopes, value => functionTypes.has(value.type) || value.type === 'Program')
+        : nearest(currentScopes, value => ['BlockStatement','ForStatement','ForInStatement','ForOfStatement','SwitchStatement','Program','CatchClause'].includes(value.type))
+      for (const declaration of node.declarations || []) for (const name of bindingNames(declaration.id)) add(name, 'Variable', declaration.id, owner, `${node.kind || 'variable'} · current scope`)
+    } else if (node.type === 'FunctionDeclaration' && node.id?.name) {
+      const owner = nearest(scopes, value => ['BlockStatement','Program'].includes(value.type))
+      add(node.id.name, 'Function', node.id, owner, 'Function · current scope')
+    } else if (node.type === 'ClassDeclaration' && node.id?.name) {
+      const owner = nearest(scopes, value => ['BlockStatement','Program'].includes(value.type))
+      add(node.id.name, 'Class', node.id, owner, 'Class · current scope')
+    } else if (node.type === 'ImportDeclaration') {
+      const owner = nearest(scopes, value => value.type === 'Program')
+      for (const specifier of node.specifiers || []) if (specifier.local?.name) add(specifier.local.name, 'Import', specifier.local, owner, `Imported from ${node.source?.value || 'module'}`)
+    }
+    if (functionTypes.has(node.type)) {
+      const owner = node
+      for (const parameter of node.params || []) for (const name of bindingNames(parameter)) add(name, 'Variable', parameter, owner, 'Parameter · current scope')
+    }
+    if (node.type === 'CatchClause' && node.param) for (const name of bindingNames(node.param)) add(name, 'Variable', node.param, node, 'Catch parameter · current scope')
+    if (isTypeScript && ['TSInterfaceDeclaration','TSTypeAliasDeclaration','TSEnumDeclaration'].includes(node.type) && node.id?.name) {
+      const owner = nearest(scopes, value => ['BlockStatement','Program'].includes(value.type))
+      add(node.id.name, 'Type', node.id, owner, `Type · current scope`)
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'loc' || key === 'start' || key === 'end' || key === 'extra' || key === 'comments' || key === 'tokens') continue
+      if (Array.isArray(value)) {
+        for (const child of value) if (isNode(child)) visit(child, currentScopes, node)
+      } else if (isNode(value)) {
+        visit(value, currentScopes, node)
+      }
+    }
+  }
+  visit(ast.program)
+  const rows = [...found.values()]
+  visibleSymbolCache.delete(cacheKey)
+  visibleSymbolCache.set(cacheKey, { content: text, language, cursorOffset, rows })
+  if (visibleSymbolCache.size > 80) visibleSymbolCache.delete(visibleSymbolCache.keys().next().value)
+  return rows
+}
+
+function collectRegexProjectSymbols(file, content = file?.content || '', language = file?.language || 'javascript') {
   const found = new Map()
   const text = code(content)
   const add = (name, kind, line, exported = false, detail = '') => {
@@ -66,6 +257,19 @@ export function collectProjectSymbols(file, content = file?.content || '', langu
   return [...found.values()]
 }
 
+
+export function collectProjectSymbols(file, content = file?.content || '', language = file?.language || 'javascript') {
+  const text = code(content)
+  const inferred = languageAliases[language] || language
+  const isJavaScriptFamily = ['javascript','typescript','jsx','tsx','js','ts'].includes(inferred)
+    || /\.(?:js|jsx|mjs|cjs|ts|tsx|mts|cts)$/i.test(String(file?.name || file?.path || ''))
+  if (isJavaScriptFamily) {
+    const parsed = collectParsedJavaScriptSymbols(file, text, inferred)
+    if (parsed) return parsed
+  }
+  return collectRegexProjectSymbols(file, text, language)
+}
+
 const symbolCache = new WeakMap()
 function cachedProjectSymbols(file, content, language) {
   if (!file || typeof file !== 'object') return collectProjectSymbols(file, content, language)
@@ -104,67 +308,153 @@ function collectMarkupIdentifiers(file, content = file?.content || '') {
 
 function contextTokens(prefix, language) {
   const p = String(prefix || '').trimEnd()
-  const lower = p.toLowerCase()
+  const line = p.split('\n').pop() || ''
+  const lower = line.toLowerCase()
   const contexts = new Set()
-  if (/\b(import|from)\s*['"]?[^'"]*$/.test(p)) contexts.add('import')
-  if (/\b(await|async)\b/.test(lower)) contexts.add('async')
-  if (/\b(return|=>)\s*$/.test(p)) contexts.add('expression')
-  if (/\b(function|def|fun|class|interface|type)\s*$/.test(p)) contexts.add('declaration')
-  if (language === 'html') {
-    if (/<[\w:-]*$/.test(p)) contexts.add('tag')
-    else if (/<[\w:-]+\s+[^>]*$/.test(p)) contexts.add('attribute')
+
+  const inImportPath = /\b(?:import|from)\s*(?:type\s+)?[^\n]*?['"][^'"]*$/.test(line)
+  const inImportSymbols = /\bimport\s+(?:type\s+)?\{[^}]*$/.test(line)
+  if (inImportSymbols) contexts.add('import-symbol')
+  if (inImportPath || /\b(?:import|export)\s*(?:type\s+)?(?:[^;]*?)$/.test(line) && /\bfrom\s*$/.test(line)) contexts.add('import')
+  if (!inImportPath && /(?:^|\s)(?:\/\/|#).*$/.test(line)) contexts.add('comment')
+  if (/\/\*.*$/.test(line) && !/\*\//.test(line.slice(line.lastIndexOf('/*') + 2))) contexts.add('comment')
+  if (contexts.has('comment')) return contexts
+
+  // Keep contexts cursor-local: an `await` earlier in the line should not
+  // influence completions several expressions later.
+  if (/\b(?:await|async)\s+[\w$]*$/.test(line) || /\bawait\s*$/.test(line)) contexts.add('async')
+  if (/\b(?:return|yield)\s*$/.test(line) || /=>\s*$/.test(line)) contexts.add('expression')
+  if (/\b(?:function|def|fun|class|interface|type|enum)\s*$/.test(line)) contexts.add('declaration')
+  if (/\bnew\s+[\w$]*$/.test(line)) contexts.add('type')
+  if (/\b(?:extends|implements|instanceof|as|satisfies)\s+[\w$]*$/.test(line)) contexts.add('type')
+  if (/(?:\.|\?\.)\s*[\w$]*$/.test(line)) contexts.add('member')
+  if (/\b(?:useState|useEffect|useMemo|useCallback|useReducer|useRef)\s*\([^)]*$/.test(line)) contexts.add('react')
+  if (/\b(?:const|let|var)\s+[\w$]+\s*=\s*$/.test(line)) contexts.add('expression')
+  if (/\{[^{}]*$/.test(line) && /(?:const|let|var|return|=>|=)\s*\{[^{}]*$/.test(line)) contexts.add('object')
+  if (/\b(?:catch|function)\s*\([^)]*$/.test(line)) contexts.add('parameter')
+
+  if (['html','vue','svelte','astro'].includes(language)) {
+    if (/<[\w:-]*$/.test(line)) contexts.add('tag')
+    else if (/<[\w:-]+\s+[^>]*$/.test(line)) contexts.add('attribute')
+    if (/\b(?:class|className)\s*=\s*["'][^"']*$/.test(line)) contexts.add('class-value')
   }
-  if (['css','scss','less'].includes(language)) {
-    if (/[{;]\s*[\w-]*$/.test(p)) contexts.add('property')
-    if (/:[^;{}]*$/.test(p)) contexts.add('value')
-    if (/@[\w-]*$/.test(p)) contexts.add('at-rule')
+  if (['css','scss','less','sass'].includes(language)) {
+    if (/[{;]\s*[\w-]*$/.test(line)) contexts.add('property')
+    if (/:\s*[^;{}]*$/.test(line)) contexts.add('value')
+    if (/@[\w-]*$/.test(line)) contexts.add('at-rule')
+    if (/[.#][\w-]*$/.test(line)) contexts.add('selector')
   }
-  if (/\b(useState|useEffect|useMemo|useCallback)\s*\(/.test(p)) contexts.add('react')
-  if (/\b(console|document|window|process|fs|path)\.$/.test(p)) contexts.add('member')
   if (language === 'sql') {
-    if (/\b(select|where|having|order by|group by)\s+[^;]*$/i.test(p)) contexts.add('sql-select')
-    if (/\b(from|join|update|into)\s+[^;]*$/i.test(p)) contexts.add('sql-table')
+    if (/\b(select|where|having|order by|group by)\s+[^;]*$/i.test(line)) contexts.add('sql-select')
+    if (/\b(from|join|update|into)\s+[^;]*$/i.test(line)) contexts.add('sql-table')
+  }
+  if (['javascript','typescript','vue','svelte','astro'].includes(language) && /\b(?:useState|useEffect|useMemo|useCallback|useReducer|useRef)\s*\(/.test(line)) contexts.add('react')
+  if (language === 'json' || language === 'jsonc') {
+    if (/\{[^{}]*["'][^"']*$/.test(line)) contexts.add('json-key')
+    if (/:[^,}]*$/.test(line)) contexts.add('json-value')
   }
   return contexts
+}
+
+function prefixMatchScore(label, word) {
+  const lowerLabel = String(label || '').toLowerCase()
+  const lowerWord = String(word || '').toLowerCase()
+  if (!lowerWord) return 0
+  if (lowerLabel === lowerWord) return 260
+  if (lowerLabel.startsWith(lowerWord)) return 180 - Math.min(35, lowerLabel.length - lowerWord.length)
+  if (lowerLabel.includes(lowerWord)) return 70
+  // Camel-case and underscore initials make long API names easier to discover.
+  const initials = String(label || '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z0-9]+/).map(part => part[0] || '').join('').toLowerCase()
+  if (initials.startsWith(lowerWord)) return 55
+  let cursor = 0
+  for (const character of lowerLabel) if (character === lowerWord[cursor]) cursor += 1
+  return cursor === lowerWord.length ? 18 : -1
 }
 
 function scoreSuggestion(item, { word, prefix, contexts, fileSymbols, projectSymbols, language }) {
   const label = String(item.label || '')
   const lowerLabel = label.toLowerCase()
-  const lowerWord = word.toLowerCase()
   let score = Number(item.weight || 1) * 100
-  if (lowerWord) {
-    if (lowerLabel === lowerWord) score += 220
-    else if (lowerLabel.startsWith(lowerWord)) score += 150 - Math.min(30, label.length - word.length)
-    else if (lowerLabel.includes(lowerWord)) score += 45
-    else return -1
+  if (word) {
+    const matchScore = prefixMatchScore(label, word)
+    if (matchScore < 0) return -1
+    score += matchScore
   }
-  if (item.contexts?.some(token => contexts.has(token))) score += 55
-  if (item.contexts?.length && !item.contexts.some(token => contexts.has(token))) score -= 12
-  if (contexts.has('tag') && item.kind === 'Tag') score += 130
-  if (contexts.has('attribute') && item.kind === 'Attribute') score += 120
-  if (contexts.has('property') && item.kind === 'Property') score += 120
-  if (contexts.has('value') && item.kind === 'Value') score += 120
-  if (contexts.has('react') && /^(use|memo|Suspense|create)/.test(label)) score += 85
-  if (contexts.has('member') && item.kind === 'API') score += 35
-  if (contexts.has('async') && /Promise|fetch|await|async|then|catch/.test(label)) score += 60
-  if (contexts.has('import') && item.kind === 'File') score += 160
-  if (item.kind === 'Snippet' && prefix.trim().length < 2 && !contexts.size) score -= 18
-  if (item.symbolScope === 'current') score += 100
-  if (item.symbolScope === 'project') score += item.exported ? 90 : 40
-  if (fileSymbols?.has(label)) score += 60
-  if (projectSymbols?.has(label)) score += 35
-  if (item.language && item.language !== language) score -= 50
+  const contextKinds = {
+    tag: ['Tag'], attribute: ['Attribute'], property: ['Property'], value: ['Value'],
+    member: ['API','Function','Method','Property','Variable'], type: ['Type','Class'],
+    declaration: ['Function','Type','Class','Variable','Snippet'], expression: ['Function','Variable','API','Value','Snippet'],
+    object: ['Property','Variable','Value'], parameter: ['Type','Variable'],
+    'class-value': ['ClassName','Value'], selector: ['ClassName','Id','Value'],
+    'sql-select': ['Keyword','Column','API'], 'sql-table': ['Table','Keyword','File'],
+    'import-symbol': ['Function','Class','Type','Variable','Component','Export'],
+    'json-key': ['Property','Value'], 'json-value': ['Value','Keyword'], 'at-rule': ['Keyword','AtRule'],
+  }
+  for (const [context, kinds] of Object.entries(contextKinds)) {
+    if (!contexts.has(context)) continue
+    if (kinds.includes(item.kind)) score += 105
+    else score -= 24
+  }
+  if (item.contexts?.length) {
+    if (item.contexts.some(token => contexts.has(token))) score += 65
+    else score -= 22
+  }
+  if (contexts.has('react') && /^(use|memo|Suspense|create|lazy)/.test(label)) score += 95
+  if (contexts.has('async') && /Promise|fetch|await|async|then|catch/.test(label)) score += 70
+  if (contexts.has('import') && item.kind === 'File') score += 190
+  if (contexts.has('import') && item.kind !== 'File' && item.kind !== 'Module') score -= 45
+  if (contexts.has('import-symbol') && item.symbolScope === 'project' && item.exported) score += 180
+  if (contexts.has('import-symbol') && item.symbolScope !== 'project') score -= 20
+  if (contexts.has('comment')) return -1
+  if (item.kind === 'Snippet' && prefix.trim().length < 2 && !contexts.size) score -= 30
+  if (item.symbolScope === 'current') score += 115
+  if (item.symbolScope === 'project') score += item.exported ? 95 : 42
+  if (fileSymbols?.has(label)) score += 70
+  if (projectSymbols?.has(label)) score += 45
+  if (item.language && item.language !== language) score -= 65
+  if (contexts.has('member') && ['Keyword','Snippet','Tag','Attribute'].includes(item.kind)) score -= 75
+  if (contexts.has('tag') && item.kind === 'Tag') score += 45
+  if (contexts.has('attribute') && item.kind === 'Attribute') score += 45
+  if (contexts.has('property') && item.kind === 'Property') score += 45
+  if (contexts.has('value') && item.kind === 'Value') score += 45
+  if (lowerLabel === 'undefined' || lowerLabel === 'null' || lowerLabel === 'true' || lowerLabel === 'false') score -= 20
   return score
 }
 
-export function buildRankedSuggestions({ language = 'javascript', prefix = '', word = '', currentFile = null, files = [], limit = 70 } = {}) {
+function relativeImportPath(currentFile, targetFile) {
+  const normalize = value => String(value || '').replace(/\\/g, '/').split('/').filter(Boolean)
+  const from = normalize(currentFile?.path || currentFile?.name)
+  const to = normalize(targetFile?.path || targetFile?.name)
+  const fromDir = from.slice(0, -1)
+  let common = 0
+  while (common < fromDir.length && common < to.length && fromDir[common] === to[common]) common += 1
+  const segments = [...Array(fromDir.length - common).fill('..'), ...to.slice(common)]
+  let result = segments.join('/')
+  result = result.replace(/\.(?:tsx?|jsx?|mts|cts)$/i, '')
+  result = result.replace(/\/index$/i, '')
+  if (!result.startsWith('.')) result = `./${result}`
+  return result || './'
+}
+
+function memberContextAtCursor(prefix) {
+  const line = String(prefix || '').split('\n').pop() || ''
+  const match = line.match(/(?:^|[^\w$])([\w$]+(?:\.[\w$]+)*)\s*(?:\?\.|\.)\s*([\w$]*)$/)
+  return match ? { receiver: match[1], memberPrefix: match[2] || '' } : null
+}
+
+export function buildRankedSuggestions({ language = 'javascript', prefix = '', word = '', currentFile = null, files = [], limit = 70, cursorOffset = null } = {}) {
   const inferredActiveLanguage = languageForProjectFile(currentFile)
   const lang = ['vue','svelte','astro'].includes(inferredActiveLanguage) ? inferredActiveLanguage : (languageAliases[language] || language)
   const activeText = code(currentFile?.content)
   const staticEntries = [...(SUGGESTION_CATALOG[lang] || [])]
   const contexts = contextTokens(prefix, lang)
-  const currentSymbolRows = cachedProjectSymbols(currentFile, activeText, lang)
+  const cursorSymbols = Number.isInteger(cursorOffset) && ['javascript','typescript'].includes(lang)
+    ? collectVisibleJavaScriptSymbols(currentFile, activeText, lang, cursorOffset)
+    : null
+  const currentSymbolRows = cursorSymbols?.length
+    ? cursorSymbols
+    : cachedProjectSymbols(currentFile, activeText, lang)
+  const memberContext = memberContextAtCursor(prefix)
   const markupLanguages = new Set(['html','css','scss','less','javascript','typescript','vue','svelte','astro'])
   const useMarkupIdentifiers = markupLanguages.has(lang)
   const currentMarkupRows = useMarkupIdentifiers ? collectMarkupIdentifiers(currentFile, activeText) : []
@@ -179,7 +469,12 @@ export function buildRankedSuggestions({ language = 'javascript', prefix = '', w
     seenFiles.add(file.id)
     if (compatible) {
       const symbols = cachedProjectSymbols(file, file.content, fileLanguage)
-      for (const symbol of symbols) projectRows.push({ ...symbol, scope: 'project', filePath: file.path || file.name, sourceLanguage: fileLanguage })
+      const jsModule = ['javascript','typescript'].includes(fileLanguage)
+      for (const symbol of symbols) {
+        // ES modules do not expose private declarations to another file.
+        if (jsModule && !symbol.exported) continue
+        projectRows.push({ ...symbol, scope: 'project', filePath: file.path || file.name, sourceLanguage: fileLanguage })
+      }
     }
     if (useMarkupIdentifiers && markupLanguages.has(fileLanguage)) {
       const markupRows = collectMarkupIdentifiers(file, file.content)
@@ -193,13 +488,28 @@ export function buildRankedSuggestions({ language = 'javascript', prefix = '', w
   const before = String(prefix || '')
   const projectSymbolNames = new Set(projectRows.map(symbol => symbol.name))
   if (contexts.has('import')) {
-    for (const file of files || []) if (file?.type === 'file' && file.id !== currentFile?.id) {
+    const seenImportPaths = new Set()
+    for (const file of files || []) if (file?.type === 'file' && !file.binary && file.id !== currentFile?.id) {
       const name = String(file.name || '')
       if (!name || name.startsWith('.')) continue
-      candidates.push({ label: name, insertText: name, kind: 'File', detail: `Workspace file · ${file.path || name}`, symbolScope: 'project' })
+      const specifier = relativeImportPath(currentFile, file)
+      if (seenImportPaths.has(specifier)) continue
+      seenImportPaths.add(specifier)
+      candidates.push({ label: specifier, insertText: specifier, kind: 'File', detail: `Workspace import · ${file.path || name}`, symbolScope: 'project' })
     }
   }
-  candidates.push(...staticEntries)
+  if (memberContext) {
+    const receiver = memberContext.receiver.toLowerCase()
+    for (const item of staticEntries) {
+      const label = String(item.label || '')
+      const dot = label.lastIndexOf('.')
+      if (dot < 0 || label.slice(0, dot).toLowerCase() !== receiver) continue
+      const member = label.slice(dot + 1)
+      if (!member) continue
+      candidates.push({ ...item, label: member, insertText: member, filterText: member, detail: `${item.detail || item.kind} · ${memberContext.receiver}`, weight: Number(item.weight || 1) + 0.2 })
+    }
+  }
+  candidates.push(...staticEntries.filter(item => !memberContext || !String(item.label || '').toLowerCase().startsWith(`${memberContext.receiver.toLowerCase()}.`)))
   const deduped = new Map()
   for (const item of candidates) {
     const key = `${item.label}\u0000${item.insertText}`
@@ -212,7 +522,19 @@ export function buildRankedSuggestions({ language = 'javascript', prefix = '', w
   return ranked.slice(0, limit).map((item, index) => ({ ...item, sortText: String(9999 - Math.round(item.score)).padStart(4, '0') + String(index).padStart(3, '0') }))
 }
 
-export function getQuickSuggestions({ language = 'javascript', prefix = '', word = '', currentFile = null, files = [], limit = 7 } = {}) {
-  const list = buildRankedSuggestions({ language, prefix, word, currentFile, files, limit: 50 })
-  return list.filter(item => item.kind !== 'Snippet' && item.label && !/^(true|false|null|undefined)$/.test(item.label)).slice(0, limit).map(item => item.label)
+export function getKeyboardSuggestions({ language = 'javascript', prefix = '', contextText = '', word = '', currentFile = null, files = [], limit = 7, cursorOffset = null } = {}) {
+  const context = String(contextText || prefix || '')
+  const list = buildRankedSuggestions({ language, prefix: context, word, currentFile, files, limit: 120, cursorOffset })
+  const seen = new Set()
+  return list.filter(item => {
+    if (!item.label || item.kind === 'Snippet' || /^(true|false|null|undefined)$/.test(item.label)) return false
+    const key = `${item.label}\u0000${item.insertText}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  }).slice(0, limit)
+}
+
+export function getQuickSuggestions(options = {}) {
+  return getKeyboardSuggestions(options).map(item => item.label)
 }

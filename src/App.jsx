@@ -15,8 +15,8 @@ import {
 import { templates } from './templates.js'
 import { syntaxHelp } from './syntaxHelp.js'
 import { terms } from './terms.js'
-import { registerHyecodeIntelliSense } from './intellisense.js'
-import { getQuickSuggestions } from './suggestionEngine.js'
+import { registerHyecodeIntelliSense, getHyecodeModelUriPath } from './intellisense.js'
+import { getKeyboardSuggestions as getRankedKeyboardSuggestions } from './suggestionEngine.js'
 import GitCenter from './GitCenter.jsx'
 
 const FILE_EXT = ['.js','.jsx','.mjs','.cjs','.ts','.tsx','.mts','.cts','.html','.htm','.env','.gitignore','.dockerignore','.editorconfig','.prettierrc','.eslintrc','.babelrc','.npmrc','.nvmrc','.htaccess','.css','.scss','.sass','.less','.json','.jsonc','.md','.mdx','.txt','.xml','.svg','.yaml','.yml','.toml','.ini','.py','.pyw','.ipynb','.java','.kt','.kts','.c','.h','.cc','.cpp','.cxx','.hpp','.cs','.go','.rs','.php','.rb','.swift','.dart','.sql','.sh','.bash','.zsh','.ps1','.bat','.cmd','.lua','.r','.R','.pl','.ex','.exs','.erl','.hrl','.clj','.cljs','.scala','.sc','.groovy','.gradle','.vue','.svelte','.astro','.graphql','.gql','.proto','.dockerfile','.makefile','.mk','.tf','.hcl','.sol','.wasm','.asm','.s','.v','.vhd','.vhdl']
@@ -289,6 +289,7 @@ const HyeEditorCore = () => {
   const [githubConnected, setGithubConnected] = useState(false)
   const [githubUser, setGithubUser] = useState(null)
   const [githubRepos, setGithubRepos] = useState([])
+  const [gitIdentity, setGitIdentity] = useState(() => safeStorage.get('hye_git_identity', { name: '', email: '' }))
   const [githubBusy, setGithubBusy] = useState(false)
   const [githubRepoQuery, setGithubRepoQuery] = useState('')
   const [temporaryDestination, setTemporaryDestination] = useState('')
@@ -299,6 +300,25 @@ const HyeEditorCore = () => {
   const [temporaryOverwrite, setTemporaryOverwrite] = useState(false)
   const [clonePath, setClonePath] = useState('/storage/emulated/0/HyecodeProjects')
 
+  const persistGitIdentity = identity => {
+    const next = { name: String(identity?.name || '').trim(), email: String(identity?.email || '').trim() }
+    safeStorage.set('hye_git_identity', next)
+    setGitIdentity(next)
+    return next
+  }
+
+  const mergeGitHubIdentity = user => {
+    setGithubUser(user)
+    setGitIdentity(previous => {
+      const next = {
+        name: String(previous?.name || user?.name || user?.login || '').trim(),
+        email: String(previous?.email || user?.email || '').trim(),
+      }
+      safeStorage.set('hye_git_identity', next)
+      return next
+    })
+  }
+
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return
     let active = true
@@ -307,7 +327,7 @@ const HyeEditorCore = () => {
         const user = await GitHubAuth.getUser({})
         const repos = await GitHubAuth.listRepos({})
         if (!active) return
-        setGithubUser(user); setGithubRepos(repos.repositories || []); setGithubConnected(true)
+        mergeGitHubIdentity(user); setGithubRepos(repos.repositories || []); setGithubConnected(true)
       } catch { /* No saved credential is a normal first-run state. */ }
     })()
     return () => { active = false }
@@ -379,6 +399,8 @@ const HyeEditorCore = () => {
 
   const editorRef = useRef(null)
   const monacoRef = useRef(null)
+  const keyboardInputObserverRef = useRef(null)
+  const keyboardDomReadOnlyRef = useRef(null)
   const intelliSenseRef = useRef(null)
   const filesRef = useRef(files)
   const workspaceScanGenerationRef = useRef(0)
@@ -392,18 +414,34 @@ const HyeEditorCore = () => {
   const debugEntriesRef = useRef([])
 
 
-  // Keep Monaco's real textarea in the selected keyboard mode. Set this before
-  // changing React state so Android sees inputmode=none before the custom panel renders.
+  // Keep Monaco's visual editor and document model active, but make Monaco's
+  // hidden DOM textarea read-only while Hyecode's own keyboard owns text input.
+  // `domReadOnly` blocks the Android IME without setting Monaco's editor readOnly
+  // option, so executeEdits and model edits from the custom keyboard still work.
   const syncEditorInputMode = customKeyboardEnabled => {
-    const input = editorRef.current?.getDomNode?.()?.querySelector?.('textarea.inputarea')
+    const enabled = Boolean(customKeyboardEnabled)
+    const editor = editorRef.current
+    // Avoid repeatedly reconfiguring Monaco when its DOM observer fires. The
+    // textarea attributes below are still reapplied if Monaco recreates it.
+    if (editor?.updateOptions && keyboardDomReadOnlyRef.current !== enabled) {
+      editor.updateOptions({ domReadOnly: enabled })
+      keyboardDomReadOnlyRef.current = enabled
+    }
+    const root = editor?.getDomNode?.()
+    const input = root?.querySelector?.('textarea.inputarea')
     if (!input) return
-    input.setAttribute('inputmode', customKeyboardEnabled ? 'none' : 'text')
-    input.setAttribute('enterkeyhint', 'enter')
-    input.setAttribute('autocomplete', 'off')
-    input.setAttribute('autocorrect', 'off')
-    input.setAttribute('autocapitalize', 'off')
-    // virtualkeyboardpolicy is intended for contenteditable elements, not Monaco's textarea.
-    input.removeAttribute('virtualkeyboardpolicy')
+    if (input.readOnly !== enabled) input.readOnly = enabled
+    if (enabled && input.getAttribute('readonly') !== 'readonly') input.setAttribute('readonly', 'readonly')
+    else if (!enabled && input.hasAttribute('readonly')) input.removeAttribute('readonly')
+    const attributes = {
+      inputmode: enabled ? 'none' : 'text',
+      enterkeyhint: 'enter',
+      autocomplete: 'off',
+      autocorrect: 'off',
+      autocapitalize: 'off',
+    }
+    for (const [name, value] of Object.entries(attributes)) if (input.getAttribute(name) !== value) input.setAttribute(name, value)
+    if (input.hasAttribute('virtualkeyboardpolicy')) input.removeAttribute('virtualkeyboardpolicy')
   }
 
   const setCodingKeyboardVisible = visible => {
@@ -482,6 +520,7 @@ const HyeEditorCore = () => {
     intelliSenseRef.current.syncWorkspaceModels()
   }, [files, activeId])
   useEffect(() => { safeStorage.set('hye_word_wrap', wordWrap) }, [wordWrap])
+  useEffect(() => () => { keyboardInputObserverRef.current?.disconnect?.(); keyboardInputObserverRef.current = null }, [])
   useEffect(() => {
     const editor = editorRef.current
     syncEditorInputMode(showCodingKeyboard)
@@ -857,18 +896,26 @@ const HyeEditorCore = () => {
     const model = editor?.getModel()
     const word = position && model ? (model.getWordUntilPosition(position)?.word || '') : ''
     const prefix = position && model ? model.getValueInRange({ startLineNumber: position.lineNumber, startColumn: 1, endLineNumber: position.lineNumber, endColumn: position.column }) : ''
-    return getQuickSuggestions({ language: languageForFile(file?.name || ''), prefix, word, currentFile: file, files: filesRef.current, limit: 7 })
+    const before = position && model && position.lineNumber > 1
+      ? model.getValueInRange({ startLineNumber: Math.max(1, position.lineNumber - 3), startColumn: 1, endLineNumber: position.lineNumber, endColumn: position.column })
+      : prefix
+    const cursorOffset = position && model ? model.getOffsetAt(position) : null
+    const currentFile = model ? { ...file, content: model.getValue() } : file
+    const currentFiles = filesRef.current.map(item => item.id === currentFile?.id ? currentFile : item)
+    return getRankedKeyboardSuggestions({ language: languageForFile(file?.name || ''), prefix, contextText: before, word, currentFile, files: currentFiles, limit: 7, cursorOffset })
   }
   const insertKeyboardSuggestion = suggestion => {
+    const insertValue = typeof suggestion === 'string' ? suggestion : String(suggestion?.insertText ?? suggestion?.label ?? '')
+    if (!insertValue) return
     const editor = editorRef.current
     const model = editor?.getModel()
     const position = editor?.getPosition()
-    if (!editor || !model || !position) return insertEditorText(suggestion)
+    if (!editor || !model || !position) return insertEditorText(insertValue)
     const word = model.getWordAtPosition(position)
     const range = word
       ? { startLineNumber: position.lineNumber, endLineNumber: position.lineNumber, startColumn: word.startColumn, endColumn: word.endColumn }
       : { startLineNumber: position.lineNumber, endLineNumber: position.lineNumber, startColumn: position.column, endColumn: position.column }
-    editor.executeEdits('hyecode-keyboard-suggestion', [{ range, text: suggestion, forceMoveMarkers: true }])
+    editor.executeEdits('hyecode-keyboard-suggestion', [{ range, text: insertValue, forceMoveMarkers: true }])
     editor.focus()
     if (showCodingKeyboardRef.current && Capacitor.isNativePlatform()) KeyboardBridge.hide().catch(() => {})
   }
@@ -1475,12 +1522,12 @@ const HyeEditorCore = () => {
   const finishNativeGitHubConnection = async () => {
     const user = await GitHubAuth.getUser({})
     const repoResult = await GitHubAuth.listRepos({})
-    setGithubUser(user)
+    mergeGitHubIdentity(user)
     setGithubRepos(repoResult.repositories || [])
     setGithubToken('') // Native Git and API requests retrieve credentials inside Android.
     setGithubConnected(true)
     setGithubDeviceFlow(null)
-    setStatus(`Connected to GitHub as ${user.login}`)
+    setStatus(user.email ? `Connected to GitHub as ${user.login}. Git author details were imported.` : `Connected to GitHub as ${user.login}. Add a Git author email in Git Center.`)
   }
 
   const connectGitHub = async () => {
@@ -1490,20 +1537,32 @@ const HyeEditorCore = () => {
     try {
       if (Capacitor.isNativePlatform()) {
         const saved = await GitHubAuth.savePat({ token, persist: githubPersistPat })
-        const user = { login: saved.login }
+        const user = await GitHubAuth.getUser({ token: githubPersistPat ? undefined : token })
         const repoResult = await GitHubAuth.listRepos({ token: githubPersistPat ? undefined : token })
-        setGithubUser(user); setGithubConnected(true); setGithubRepos(repoResult.repositories || [])
+        mergeGitHubIdentity(user); setGithubConnected(true); setGithubRepos(repoResult.repositories || [])
         setGithubToken(githubPersistPat ? '' : token)
-        setStatus(githubPersistPat ? `Connected to GitHub as ${saved.login}. Credential encrypted on this device.` : `Connected to GitHub as ${saved.login} for this session.`)
+        setStatus(user.email
+          ? `Connected to GitHub as ${saved.login}. Git author details were imported.`
+          : `Connected to GitHub as ${saved.login}. Email permission may be missing; set your commit email in Git Center.`)
       } else {
-        const response = await fetch('https://api.github.com/user', { headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' } })
+        const headers = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' }
+        const response = await fetch('https://api.github.com/user', { headers })
         if (!response.ok) throw new Error(response.status === 401 ? 'GitHub token was rejected' : `GitHub returned HTTP ${response.status}`)
         const user = await response.json()
-        setGithubUser(user); setGithubConnected(true); setGithubToken(token)
-        const repoResponse = await fetch('https://api.github.com/user/repos?sort=updated&per_page=100&visibility=all', { headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' } })
+        try {
+          const emailResponse = await fetch('https://api.github.com/user/emails', { headers })
+          user.emailPermission = Boolean(emailResponse.ok)
+          if (emailResponse.ok) {
+            const emails = await emailResponse.json()
+            const selected = emails.find(item => item.primary && item.verified) || emails.find(item => item.verified)
+            if (selected?.email) Object.assign(user, { email: selected.email, emailVerified: true, emailSource: selected.primary ? 'verified-primary' : 'verified' })
+          }
+        } catch { user.emailPermission = false /* A public profile email or manual fallback is still usable. */ }
+        mergeGitHubIdentity(user); setGithubConnected(true); setGithubToken(token)
+        const repoResponse = await fetch('https://api.github.com/user/repos?sort=updated&per_page=100&visibility=all', { headers })
         if (!repoResponse.ok) throw new Error(`Connected, but repositories could not be loaded (HTTP ${repoResponse.status})`)
         setGithubRepos(await repoResponse.json())
-        setStatus(`Connected to GitHub as ${user.login}`)
+        setStatus(user.email ? `Connected to GitHub as ${user.login}. Git author details were imported.` : `Connected to GitHub as ${user.login}. Add a commit email in Git Center.`)
       }
     } catch (error) { setGithubConnected(false); setGithubUser(null); setGithubRepos([]); setStatus(`GitHub connection failed: ${error.message}`) }
     finally { setGithubBusy(false) }
@@ -1745,8 +1804,19 @@ const HyeEditorCore = () => {
 
   const handleEditorMount = (editor, monaco) => {
     editorRef.current = editor
-    syncEditorInputMode(showCodingKeyboardRef.current)
     monacoRef.current = monaco
+    keyboardDomReadOnlyRef.current = null
+    syncEditorInputMode(showCodingKeyboardRef.current)
+    keyboardInputObserverRef.current?.disconnect?.()
+    const editorDom = editor.getDomNode?.()
+    if (editorDom && typeof MutationObserver !== 'undefined') {
+      keyboardInputObserverRef.current = new MutationObserver(() => {
+        // Monaco can recreate its textarea during layout or option changes.
+        // Reapply the chosen input mode whenever that happens.
+        syncEditorInputMode(showCodingKeyboardRef.current)
+      })
+      keyboardInputObserverRef.current.observe(editorDom, { childList: true, subtree: true })
+    }
     monaco.editor.defineTheme('pure-black', {
       base: 'vs-dark', inherit: true,
       rules: [{ token: 'comment', foreground: '6A9955' }],
@@ -1760,6 +1830,7 @@ const HyeEditorCore = () => {
     intelliSenseRef.current = registerHyecodeIntelliSense(monaco, {
       getFiles: () => filesRef.current,
       getActiveFile: () => filesRef.current.find(file => file.id === activeId) || null,
+      getWorkspacePath: () => workspacePath,
       setActiveFile: file => {
         setActiveId(file.id)
         setOpenFiles(previous => previous.includes(file.id) ? previous : [...previous, file.id])
@@ -2360,7 +2431,7 @@ const HyeEditorCore = () => {
           </div>
         ) : activeFile.name.toLowerCase().endsWith('.svg') && svgPreview ? (
           <div className="svg-preview-workspace"><div className="media-workspace-head"><span><FileImage size={16}/> {activeFile.name}</span><small>SVG LIVE PREVIEW</small></div><div className="svg-preview-stage"><img alt={activeFile.name} src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(activeFile.content || '')}`}/></div></div>
-        ) : <Editor path={`file:///hyecode/${encodeURIComponent(String(activeFile.id || activeFile.path || activeFile.name))}`} language={languageForFile(activeFile.name)} value={activeFile.content} onChange={handleEditorChange} onMount={handleEditorMount} theme="pure-black" options={{ minimap: { enabled: showMinimap }, fontSize: 12, lineHeight: 1.4, wordWrap: wordWrap ? 'on' : 'off', scrollBeyondLastLine: false, automaticLayout: true, padding: { top: 8, left: 0, right: 2 }, readOnly: false, acceptSuggestionOnCommitCharacter: false, acceptSuggestionOnEnter: 'off', lineNumbersMinChars: 2, lineDecorationsWidth: 2, glyphMargin: false, quickSuggestions: { other: true, comments: false, strings: true }, suggestOnTriggerCharacters: true, tabCompletion: 'on', parameterHints: { enabled: true }, bracketPairColorization: { enabled: true }, guides: { bracketPairs: true, indentation: true }, folding: true, formatOnPaste: true, scrollbar: { horizontal: 'auto', vertical: 'auto', alwaysConsumeMouseWheel: false } }} />
+        ) : <Editor path={getHyecodeModelUriPath(activeFile, workspacePath)} language={languageForFile(activeFile.name)} value={activeFile.content} onChange={handleEditorChange} onMount={handleEditorMount} theme="pure-black" options={{ minimap: { enabled: showMinimap }, fontSize: 12, lineHeight: 1.4, wordWrap: wordWrap ? 'on' : 'off', scrollBeyondLastLine: false, automaticLayout: true, padding: { top: 8, left: 0, right: 2 }, readOnly: false, domReadOnly: showCodingKeyboard, acceptSuggestionOnCommitCharacter: false, acceptSuggestionOnEnter: 'off', lineNumbersMinChars: 2, lineDecorationsWidth: 2, glyphMargin: false, quickSuggestions: { other: true, comments: false, strings: true }, suggestOnTriggerCharacters: true, tabCompletion: 'on', parameterHints: { enabled: true }, bracketPairColorization: { enabled: true }, guides: { bracketPairs: true, indentation: true }, folding: true, formatOnPaste: true, scrollbar: { horizontal: 'auto', vertical: 'auto', alwaysConsumeMouseWheel: false } }} />
         ) : <div className="empty-state"><p>Select a file to start coding</p><button className="pill" onClick={() => setActiveOverlay('tree')}><FolderTree size={14}/> Open Explorer</button></div>}
       </div>
       {showCodingKeyboard && activeFile && !['image','audio','video','pdf','archive'].includes(activeFile.mediaKind || mediaKindForFile(activeFile.name)) && <div className="coding-keyboard" onPointerDownCapture={event => { if (event.target.closest("button")) event.preventDefault() }} onMouseDown={event => { if (event.target.closest("button")) event.preventDefault() }} onTouchStart={event => { if (event.target.closest("button")) event.preventDefault() }}>
@@ -2370,15 +2441,15 @@ const HyeEditorCore = () => {
           <button title="Move cursor left" onClick={() => editorRef.current?.trigger('keyboard','cursorLeft',null)}>←</button><button title="Move cursor up" onClick={() => editorRef.current?.trigger('keyboard','cursorUp',null)}>↑</button><button title="Move cursor down" onClick={() => editorRef.current?.trigger('keyboard','cursorDown',null)}>↓</button><button title="Move cursor right" onClick={() => editorRef.current?.trigger('keyboard','cursorRight',null)}>→</button><button title="Select all" onClick={() => editorRef.current?.trigger('keyboard','editor.action.selectAll',null)}>All</button><button title="Indent" onClick={() => editorRef.current?.trigger('keyboard','editor.action.indentLines',null)}>Tab</button><button title="Outdent" onClick={() => editorRef.current?.trigger('keyboard','editor.action.outdentLines',null)}>⇤</button>
           <button className="keyboard-collapse-pill" onClick={() => setCodingKeyboardVisible(false)}><ChevronDown size={14}/> Close keyboard</button>
         </div>
-        <div className="coding-suggestions"><span className="suggestion-label">{languageForFile(activeFile.name).toUpperCase()}</span>{getKeyboardSuggestions(activeFile, editorRef.current).map((suggestion, index) => <button key={`${suggestion}-${index}`} onClick={() => insertKeyboardSuggestion(suggestion)}>{suggestion}</button>)}</div>
+        <div className="coding-suggestions"><span className="suggestion-label">{languageForFile(activeFile.name).toUpperCase()}</span>{getKeyboardSuggestions(activeFile, editorRef.current).map((suggestion, index) => <button key={`${suggestion.label}-${index}`} title={suggestion.detail || suggestion.kind} onClick={() => insertKeyboardSuggestion(suggestion)}>{suggestion.label}</button>)}</div>
         <div className="coding-symbol-strip">{(keyboardMode === 'abc' ? ['{ }','( )','[ ]','< >',';','=','=>','==','&&','||','!','?',' :','"',"'",'_','+','-','*','/','%','//','/* */','@','#','$','\\','|','~'] : keyboardMode === 'numbers' ? ['1','2','3','4','5','6','7','8','9','0','@','#','$','%','&','-','/','(',')',':',';','!','?','"',"'",'\\'] : ['~','`','|','•','√','π','÷','×','¢','£','€','¥','^','°','=','{','}','[',']','\\','<','>']).map((symbol,index) => <button key={`${symbol}-${index}`} onClick={() => insertEditorText(symbol === '{ }' ? '{' : symbol === '( )' ? '(' : symbol === '[ ]' ? '[' : symbol === '< >' ? '<' : symbol === '/* */' ? '/**/' : symbol, ['{ }','( )','[ ]','< >'].includes(symbol))}>{symbol}</button>)}</div>
         {keyboardMode === 'abc' ? <>
           {['QWERTYUIOP','ASDFGHJKL','⇧ZXCVBNM⌫'].map((row,index) => <div className={`coding-key-row row-${index+1}`} key={row}>{Array.from(row).map(char => <button key={char} className={`coding-letter-key ${char === '⇧' || char === '⌫' ? 'special' : ''}`} onClick={() => { if (longPressRef.current === char) { longPressRef.current = null; return } if (char === '⇧') { setKeyboardShift(value => !value); return } if (char === '⌫') { editorRef.current?.trigger('keyboard','deleteLeft',null); return } insertEditorText(keyboardShift ? char : char.toLowerCase()) }} onContextMenu={event => { event.preventDefault(); const numbers = {Q:'1',W:'2',E:'3',R:'4',T:'5',Y:'6',U:'7',I:'8',O:'9',P:'0',A:'@',S:'#',D:'$',F:'%',G:'&',H:'-',J:'+',K:'(',L:')'}; if (numbers[char]) insertEditorText(numbers[char]) }} onPointerDown={event => { if (char.length === 1 && char !== '⇧' && char !== '⌫') { const numbers = {Q:'1',W:'2',E:'3',R:'4',T:'5',Y:'6',U:'7',I:'8',O:'9',P:'0',A:'@',S:'#',D:'$',F:'%',G:'&',H:'-',J:'+',K:'(',L:')'}; longPressRef.current = null; const timer = window.setTimeout(() => { longPressRef.current = char; if (numbers[char]) insertEditorText(numbers[char]); }, 480); event.currentTarget.dataset.longTimer = String(timer) } }} onPointerUp={event => { if (event.currentTarget.dataset.longTimer) { clearTimeout(Number(event.currentTarget.dataset.longTimer)); delete event.currentTarget.dataset.longTimer } }} onPointerLeave={event => { if (event.currentTarget.dataset.longTimer) { clearTimeout(Number(event.currentTarget.dataset.longTimer)); delete event.currentTarget.dataset.longTimer } }}>{char === '⇧' || char === '⌫' ? char : <><small>{({'Q':'1','W':'2','E':'3','R':'4','T':'5','Y':'6','U':'7','I':'8','O':'9','P':'0'})[char] || ''}</small>{keyboardShift ? char : char.toLowerCase()}</>}</button>)}</div>)}
-          <div className="coding-key-row coding-bottom-row"><button className="special" onClick={() => setKeyboardMode('numbers')}>?123</button><button className="special" onClick={() => setKeyboardMode('symbols')}>{'=<'}</button><button onClick={() => insertEditorText(',')}>,</button><button className="space-key" onClick={() => insertEditorText(' ')}>English · space</button><button onClick={() => insertEditorText('.')}>.</button><button className="enter-key" onClick={() => editorRef.current?.trigger('keyboard','type', { text: '\n' })}>↵</button></div>
+          <div className="coding-key-row coding-bottom-row"><button className="special" onClick={() => setKeyboardMode('numbers')}>?123</button><button className="special" onClick={() => setKeyboardMode('symbols')}>{'=<'}</button><button onClick={() => insertEditorText(',')}>,</button><button className="space-key" onClick={() => insertEditorText(' ')}>English · space</button><button onClick={() => insertEditorText('.')}>.</button><button className="enter-key" onClick={() => insertEditorText('\n')}>↵</button></div>
         </> : <>
           <div className="coding-key-row coding-number-row">{'1234567890'.split('').map(key => <button key={key} onClick={() => insertEditorText(key)}>{key}</button>)}</div>
           <div className="coding-key-row coding-number-row">{(keyboardMode === 'numbers' ? ['@','#','$','%','&','-','+','(',')','/'] : ['~','`','|','•','√','π','÷','×','^','°']).map(key => <button key={key} onClick={() => insertEditorText(key)}>{key}</button>)}</div>
-          <div className="coding-key-row coding-bottom-row"><button className="special" onClick={() => setKeyboardMode('abc')}>ABC</button><button onClick={() => setKeyboardMode(keyboardMode === 'numbers' ? 'symbols' : 'numbers')}>{keyboardMode === 'numbers' ? '=<' : '?123'}</button><button onClick={() => insertEditorText(',')}>,</button><button className="space-key" onClick={() => insertEditorText(' ')}>space</button><button onClick={() => insertEditorText('.')}>.</button><button className="enter-key" onClick={() => editorRef.current?.trigger('keyboard','type', { text: '\n' })}>↵</button></div>
+          <div className="coding-key-row coding-bottom-row"><button className="special" onClick={() => setKeyboardMode('abc')}>ABC</button><button onClick={() => setKeyboardMode(keyboardMode === 'numbers' ? 'symbols' : 'numbers')}>{keyboardMode === 'numbers' ? '=<' : '?123'}</button><button onClick={() => insertEditorText(',')}>,</button><button className="space-key" onClick={() => insertEditorText(' ')}>space</button><button onClick={() => insertEditorText('.')}>.</button><button className="enter-key" onClick={() => insertEditorText('\n')}>↵</button></div>
         </>}
       </div>}
 
@@ -2393,7 +2464,7 @@ const HyeEditorCore = () => {
         {githubConnected && <button onClick={() => setActiveOverlay('gitCenter')} title="Git Center" style={{ color: activeOverlay === 'gitCenter' ? '#9dc5ff' : undefined }}><GitBranch size={22}/></button>}
       </div>
 
-      {activeOverlay === 'gitCenter' && <GitCenter workspacePath={workspacePath} githubToken={githubToken} githubUser={githubUser} githubRepos={githubRepos} onClose={() => setActiveOverlay(null)} onOpenGitHub={() => setActiveOverlay('github')}/>}
+      {activeOverlay === 'gitCenter' && <GitCenter workspacePath={workspacePath} githubToken={githubToken} githubUser={githubUser} githubRepos={githubRepos} gitIdentity={gitIdentity} onSaveGitIdentity={persistGitIdentity} onClose={() => setActiveOverlay(null)} onOpenGitHub={() => setActiveOverlay('github')}/>}
 
       {activeOverlay === 'tree' && <div className="overlay side-drawer" onClick={() => setActiveOverlay(null)}><div className="side-drawer-content" onClick={event => event.stopPropagation()} style={{ display: 'flex', flexDirection: 'column' }}><div style={{ padding: 12, borderBottom: '1px solid #333', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}><span style={{ fontSize: 12, fontWeight: 'bold' }}>EXPLORER</span><div style={{ display: 'flex', gap: 8 }}><button title="New file" style={iconButtonStyle} onClick={() => { setNewItemType('file'); setNewItemName(''); setActiveOverlay('newItem') }}><Plus size={15} /></button><button title="New folder" style={iconButtonStyle} onClick={() => { setNewItemType('folder'); setNewItemName(''); setActiveOverlay('newItem') }}><FolderPlus size={15} /></button><button title="Import" style={iconButtonStyle} onClick={importFiles}><Upload size={15} /></button><X size={16} onClick={() => setActiveOverlay(null)} /></div></div><div style={{ padding: '8px 10px', borderBottom: '1px solid #222' }}><input value={treeSearch} onChange={event => setTreeSearch(event.target.value)} placeholder="Filter files and folders…" style={{ width: '100%', boxSizing: 'border-box' }} /></div><div style={{ flex: 1, overflowY: 'auto', padding: '5px 0' }} onDragOver={event => { event.preventDefault(); event.dataTransfer.dropEffect = 'move' }} onDrop={event => { event.preventDefault(); const source = files.find(file => file.id === event.dataTransfer.getData('text/hyecode-file-id')); if (source && workspacePath) moveItem(source, workspacePath) }}>{renderFileTree()}</div><div style={{ padding: 10, borderTop: '1px solid #292d33', fontSize: 10, color: '#737984', overflowWrap: 'anywhere' }}>{workspacePath}</div></div></div>}
 

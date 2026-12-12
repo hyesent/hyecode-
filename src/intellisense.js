@@ -1,5 +1,5 @@
 /* Offline project-aware IntelliSense for Monaco. Suggestions are passive until the user selects one. */
-import { buildRankedSuggestions } from './suggestionEngine.js'
+import { buildRankedSuggestions, collectProjectSymbols } from './suggestionEngine.js'
 
 const SUPPORTED = ['javascript','typescript','html','css','scss','less','json','jsonc','python','java','kotlin','c','cpp','csharp','go','rust','php','sql','xml','yaml','shell','powershell','ruby','swift','dart','markdown','graphql','groovy','lua','r','sol','hcl','dockerfile','makefile','toml','ini','bat','elixir','erlang','clojure','scala','astro','protobuf','vue','svelte']
 const escapeRegExp = value => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -12,53 +12,79 @@ const languageForName = name => {
   return map[ext] || (ext === 'dockerfile' || ext === 'makefile' ? ext : 'plaintext')
 }
 
-function getSymbols(content = '', language = 'javascript') {
-  const text = String(content)
-  const found = new Map()
-  const add = (name, kind, line, detail = '') => {
-    if (!name || !/^[\w$]+$/.test(name) || found.has(name)) return
-    found.set(name, { name, kind, line, detail })
-  }
-  const patterns = [
-    [/\b(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([\w$]+)/g,'Function'],
-    [/\b(?:export\s+)?(?:abstract\s+)?class\s+([\w$]+)/g,'Class'],
-    [/\b(?:export\s+)?(?:interface|type|enum)\s+([\w$]+)/g,'Type'],
-    [/\b(?:const|let|var)\s+([\w$]+)\s*(?::[^=;\n]+)?\s*=/g,'Variable'],
-    [/\bdef\s+([\w$]+)\s*\(/g,'Function'],
-    [/\b(?:fun|fn|func)\s+([\w$]+)\s*[<(]/g,'Function'],
-    [/\b(?:struct|record|trait|protocol|interface|enum)\s+([\w$]+)/g,'Type'],
-  ]
-  for (const [pattern, kind] of patterns) {
-    let match
-    while ((match = pattern.exec(text))) add(match[1], kind, text.slice(0, match.index).split('\n').length, `${kind} · ${language}`)
-  }
-  const imports = /import\s+(?:type\s+)?(?:([\w$]+)|\{([^}]+)\}|\*\s+as\s+([\w$]+))\s+from\s+['"][^'"]+['"]/g
-  let match
-  while ((match = imports.exec(text))) {
-    if (match[1]) add(match[1], 'Import', text.slice(0, match.index).split('\n').length, 'Imported symbol')
-    if (match[3]) add(match[3], 'Import', text.slice(0, match.index).split('\n').length, 'Imported namespace')
-    if (match[2]) for (const part of match[2].split(',')) add(part.trim().split(/\s+as\s+/).pop(), 'Import', text.slice(0, match.index).split('\n').length, 'Imported symbol')
-  }
-  return [...found.values()]
+function getSymbols(file) {
+  const language = file?.language || languageForName(file?.name)
+  return collectProjectSymbols(file, file?.content || '', language)
 }
 
-function modelUriFor(monaco, file) {
-  return monaco.Uri.parse(`file:///hyecode/${encodeURIComponent(String(file.id || file.path || file.name))}`)
+export function getHyecodeModelUriPath(file, workspaceRoot = '') {
+  const normalize = value => String(value || '').replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/\/$/, '')
+  const root = normalize(workspaceRoot)
+  const rawPath = String(file?.path || '')
+  const isTemporaryPath = rawPath.startsWith('temporary://')
+  const filePath = normalize(isTemporaryPath ? rawPath.slice('temporary://'.length) : rawPath)
+  const name = String(file?.name || basename(filePath) || 'untitled').replace(/[\\/]/g, '_')
+  let relative = ''
+
+  if (file?.temporary || isTemporaryPath) {
+    relative = `__temporary__/${String(file?.id || 'temp')}-${name}`
+  } else if (root && filePath.startsWith(`${root}/`)) {
+    relative = filePath.slice(root.length + 1)
+  } else if (filePath && !filePath.startsWith('/') && !/^file:/i.test(filePath)) {
+    relative = filePath
+  } else if (file?.id) {
+    relative = `__external__/${String(file.id)}-${name}`
+  } else {
+    relative = name
+  }
+
+  const encoded = relative.split('/').filter(Boolean).map(segment => encodeURIComponent(segment)).join('/')
+  return `file:///hyecode/${encoded || 'untitled'}`
 }
 
-export function registerHyecodeIntelliSense(monaco, { getFiles, getActiveFile, setActiveFile }) {
+function modelUriFor(monaco, file, workspaceRoot = '') {
+  return monaco.Uri.parse(getHyecodeModelUriPath(file, workspaceRoot))
+}
+
+export function registerHyecodeIntelliSense(monaco, { getFiles, getActiveFile, getWorkspacePath, setActiveFile }) {
   const disposables = []
   const push = disposable => { if (disposable?.dispose) disposables.push(disposable) }
   const completionKind = monaco.languages.CompletionItemKind
   const knownLanguages = new Set(monaco.languages.getLanguages().map(item => item.id))
+  const typescriptApi = monaco.languages.typescript
+  if (typescriptApi?.typescriptDefaults && typescriptApi?.javascriptDefaults) {
+    const ts = typescriptApi
+    const compilerOptions = {
+      target: ts.ScriptTarget.ES2022,
+      allowJs: true,
+      checkJs: false,
+      allowNonTsExtensions: true,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.NodeJs ?? ts.ModuleResolutionKind.Node10,
+      jsx: ts.JsxEmit.ReactJSX,
+      esModuleInterop: true,
+      allowSyntheticDefaultImports: true,
+      strict: false,
+      noEmit: true,
+      baseUrl: '/hyecode',
+      paths: { '*': ['*'] },
+    }
+    ts.typescriptDefaults.setCompilerOptions(compilerOptions)
+    ts.javascriptDefaults.setCompilerOptions(compilerOptions)
+    ts.typescriptDefaults.setEagerModelSync(true)
+    ts.javascriptDefaults.setEagerModelSync(true)
+    ts.typescriptDefaults.setDiagnosticsOptions({ noSemanticValidation: false, noSyntaxValidation: false, noSuggestionDiagnostics: false })
+    ts.javascriptDefaults.setDiagnosticsOptions({ noSemanticValidation: false, noSyntaxValidation: false, noSuggestionDiagnostics: false })
+  }
   for (const language of SUPPORTED) {
     if (!knownLanguages.has(language)) {
       try { monaco.languages.register({ id: language }); knownLanguages.add(language) } catch { /* A language may have been registered by another editor extension. */ }
     }
   }
   const allFiles = () => (getFiles() || []).filter(isCodeFile)
-  const fileForUri = uri => allFiles().find(file => modelUriFor(monaco, file).toString() === uri.toString())
-  const sourceEntries = () => allFiles().map(file => ({ file, symbols: getSymbols(file.content, file.language || languageForName(file.name)) }))
+  const rootPath = () => getWorkspacePath?.() || ''
+  const fileForUri = uri => allFiles().find(file => modelUriFor(monaco, file, rootPath()).toString() === uri.toString())
+  const sourceEntries = () => allFiles().map(file => ({ file, symbols: getSymbols(file) }))
   const wordAt = (model, position) => {
     const word = model.getWordAtPosition(position)
     return word ? { name: word.word, range: new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, word.endColumn) } : null
@@ -76,7 +102,7 @@ export function registerHyecodeIntelliSense(monaco, { getFiles, getActiveFile, s
     const active = getActiveFile()
     const keep = new Set()
     for (const file of allFiles()) {
-      const uri = modelUriFor(monaco, file)
+      const uri = modelUriFor(monaco, file, rootPath())
       keep.add(uri.toString())
       let model = monaco.editor.getModel(uri)
       if (!model) {
@@ -94,9 +120,11 @@ export function registerHyecodeIntelliSense(monaco, { getFiles, getActiveFile, s
       const range = new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, word.endColumn)
       const active = fileForUri(model.uri) || getActiveFile()
       const prefix = model.getValueInRange(new monaco.Range(position.lineNumber, 1, position.lineNumber, position.column))
+      const currentFile = active ? { ...active, content: model.getValue() } : active
+      const projectFiles = allFiles().map(file => file.id === currentFile?.id ? currentFile : file)
       const ranked = buildRankedSuggestions({
-        language, prefix, word: word.word || '', currentFile: active,
-        files: allFiles(), limit: 70,
+        language, prefix, word: word.word || '', currentFile,
+        files: projectFiles, limit: 70, cursorOffset: model.getOffsetAt(position),
       })
       const suggestions = ranked.map(item => ({
         label: item.label,
@@ -114,7 +142,11 @@ export function registerHyecodeIntelliSense(monaco, { getFiles, getActiveFile, s
     },
   }))
 
-  for (const language of SUPPORTED) push(monaco.languages.registerDefinitionProvider(language, {
+  // Monaco already ships the TypeScript language service for JavaScript and
+  // TypeScript. Use it for semantic definitions/references/rename; the local
+  // regex fallback is only used for languages without that service.
+  const fallbackLanguages = SUPPORTED.filter(language => !['javascript','typescript'].includes(language))
+  for (const language of fallbackLanguages) push(monaco.languages.registerDefinitionProvider(language, {
     provideDefinition(model, position) {
       const word = wordAt(model, position)
       if (!word) return null
@@ -122,7 +154,7 @@ export function registerHyecodeIntelliSense(monaco, { getFiles, getActiveFile, s
       const currentFile = fileForUri(model.uri) || getActiveFile()
       const match = candidates.find(entry => entry.file.id === currentFile?.id) || candidates.find(entry => entry.file.id !== currentFile?.id)
       if (!match) return null
-      const targetModel = monaco.editor.getModel(modelUriFor(monaco, match.file))
+      const targetModel = monaco.editor.getModel(modelUriFor(monaco, match.file, rootPath()))
       if (!targetModel) return null
       const line = Math.max(1, match.symbol.line)
       const text = targetModel.getLineContent(line)
@@ -132,13 +164,13 @@ export function registerHyecodeIntelliSense(monaco, { getFiles, getActiveFile, s
     },
   }))
 
-  for (const language of SUPPORTED) push(monaco.languages.registerReferenceProvider(language, {
+  for (const language of fallbackLanguages) push(monaco.languages.registerReferenceProvider(language, {
     provideReferences(model, position) {
       const word = wordAt(model, position)
       if (!word) return []
       const results = []
       for (const file of allFiles()) {
-        const target = monaco.editor.getModel(modelUriFor(monaco, file))
+        const target = monaco.editor.getModel(modelUriFor(monaco, file, rootPath()))
         if (!target) continue
         const regex = new RegExp(`\\b${escapeRegExp(word.name)}\\b`, 'g')
         let match
@@ -154,7 +186,7 @@ export function registerHyecodeIntelliSense(monaco, { getFiles, getActiveFile, s
     },
   }))
 
-  for (const language of SUPPORTED) push(monaco.languages.registerHoverProvider(language, {
+  for (const language of fallbackLanguages) push(monaco.languages.registerHoverProvider(language, {
     provideHover(model, position) {
       const word = wordAt(model, position)
       if (!word) return null
@@ -164,32 +196,11 @@ export function registerHyecodeIntelliSense(monaco, { getFiles, getActiveFile, s
     },
   }))
 
-  for (const language of ['javascript','typescript']) push(monaco.languages.registerRenameProvider(language, {
-    provideRenameEdits(model, position, newName) {
-      if (!/^[A-Za-z_$][\w$]*$/.test(newName)) return { edits: [], rejectReason: 'Use a valid identifier.' }
-      const word = wordAt(model, position)
-      if (!word) return { edits: [], rejectReason: 'Place the cursor on an identifier.' }
-      const edits = []
-      for (const file of allFiles()) {
-        const target = monaco.editor.getModel(modelUriFor(monaco, file))
-        if (!target) continue
-        const regex = new RegExp(`\\b${escapeRegExp(word.name)}\\b`, 'g')
-        let match
-        const value = target.getValue()
-        while ((match = regex.exec(value))) {
-          const before = value.slice(0, match.index)
-          const lineNumber = before.split('\n').length
-          const column = match.index - before.lastIndexOf('\n')
-          edits.push({ resource: target.uri, versionId: target.getVersionId(), textEdit: { range: new monaco.Range(lineNumber, column, lineNumber, column + word.name.length), text: newName } })
-        }
-      }
-      return { edits }
-    },
-    resolveRenameLocation(model, position) {
-      const word = wordAt(model, position)
-      return word ? { range: word.range, text: word.name } : { rejectReason: 'Place the cursor on an identifier.' }
-    },
-  }))
+  // Do not install a text-wide rename implementation. Monaco's TypeScript
+  // service handles JavaScript/TypeScript scope and references; for other
+  // languages, omission is safer than renaming same-spelled words in comments,
+  // strings, or unrelated scopes.
+
 
   return { syncWorkspaceModels, dispose() { for (const item of disposables) item.dispose() } }
 }

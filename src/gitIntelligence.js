@@ -4,18 +4,18 @@ const quote = value => `"${String(value).replace(/\\/g, '\\\\').replace(/"/g, '\
 
 export const gitErrorKind = message => {
   const value = String(message || '').toLowerCase()
-  if (/authentication failed|not authorized|auth fail|invalid username|bad credentials|http 401|http 403|permission to .* denied|invalid credentials|could not read username/.test(value)) return 'auth'
-  if (/non-fast-forward|fetch first|rejected.*(non-fast-forward|fetch first)|failed to push some refs/.test(value)) return 'non-fast-forward'
+  if (/authentication failed|not authorized|auth fail|invalid username|bad credentials|http 401|http 403|permission to .* denied|invalid credentials|could not read username|authentication is required/.test(value)) return 'auth'
+  if (/non-fast-forward|nonfastforward|rejected_remote_changed|fetch first|rejected.*(non-fast-forward|fetch first|nonfastforward)|failed to push some refs/.test(value)) return 'non-fast-forward'
   if (/no upstream|no tracking information|set the remote as upstream/.test(value)) return 'upstream'
   if (/no remote|remote .* not found|unknown host|not a valid remote/.test(value)) return 'remote'
   if (/conflict|could not apply|unmerged|needs merge|both modified|both added|both deleted/.test(value)) return 'conflict'
   if (/diverg|cannot fast-forward|not possible to fast-forward/.test(value)) return 'diverged'
-  if (/identity unknown|please tell me who you are|user\.name|user\.email|author identity/.test(value)) return 'identity'
+  if (/identity unknown|please tell me who you are|user\.name|user\.email|author identity|author identity is incomplete|commit.*(name|email).*missing/.test(value)) return 'identity'
   if (/nothing to commit|no changes added to commit|nothing added to commit/.test(value)) return 'nothing-to-commit'
   if (/detached head|not currently on a branch/.test(value)) return 'detached'
-  if (/lock|index\.lock|another git process/.test(value)) return 'lock'
+  if (/cannot lock ref|unable to create .*\.lock|index\.lock|another git process|lock failure|could not lock/.test(value)) return 'lock'
   if (/permission denied|access denied|read-only file system|operation not permitted|could not create leading directories/.test(value)) return 'permission'
-  if (/protected branch|pre-receive hook declined|repository rule violations|branch protection/.test(value)) return 'protected-branch'
+  if (/protected branch|pre-receive hook declined|repository rule violations|branch protection|push declined due to repository rule/.test(value)) return 'protected-branch'
   if (/no space left|disk full|not enough space/.test(value)) return 'storage'
   if (/corrupt|bad object|invalid object|object .* is corrupted|index file smaller than expected/.test(value)) return 'corrupt-repository'
   if (/dns|unknownhost|timeout|timed out|connection reset|network is unreachable|could not resolve host/.test(value)) return 'network'
@@ -24,7 +24,7 @@ export const gitErrorKind = message => {
   if (/not a git repository|no \.git/.test(value)) return 'not-repository'
   if (/branch .* already exists|a branch named .* already exists|refusing to create branch .* already exists/.test(value)) return 'branch-exists'
   if (/local changes .* would be overwritten by (checkout|merge)|would be overwritten by (checkout|merge)|please commit your changes or stash them before you switch branches/.test(value)) return 'checkout-overwrite'
-  if (/not something we can merge|not a valid object name|branch .* not found|ref .* not found/.test(value)) return 'branch-missing'
+  if (/not something we can merge|not a valid object name|branch .* not found|ref .* not found|couldn't find remote ref|cannot resolve .* as a ref/.test(value)) return 'branch-missing'
   if (/bad revision|unknown revision|ambiguous argument .* unknown revision|could not parse object/.test(value)) return 'lost-reference'
   return 'unknown'
 }
@@ -43,6 +43,10 @@ export function getGitGuidance(snapshot, context = {}) {
   const state = String(s.repositoryState || 'SAFE').toUpperCase()
   const repo = Boolean(s.repoExists)
   const hasRemote = Boolean(s.remoteUrl)
+  const defaultIdentity = context.gitIdentity || {}
+  const effectiveAuthorName = String(s.userName || defaultIdentity.name || '').trim()
+  const effectiveAuthorEmail = String(s.userEmail || defaultIdentity.email || '').trim()
+  const identityIncomplete = repo && (!effectiveAuthorName || !effectiveAuthorEmail)
   const hasUpstream = Boolean(s.hasUpstream)
   const hasFetchedUpstream = s.hasFetchedUpstream === undefined ? hasUpstream : Boolean(s.hasFetchedUpstream)
   const isDiverged = Number(s.ahead || 0) > 0 && Number(s.behind || 0) > 0
@@ -147,12 +151,18 @@ export function getGitGuidance(snapshot, context = {}) {
     description = 'This often happens when a local repository was initialized separately from an existing GitHub repository. Do not force-push. Review both histories and make a backup before choosing a merge strategy.'
     health = 'attention'
     question = { title: 'Which history should be preserved?', body: 'Both histories can contain valuable commits. Git Center will not combine unrelated roots automatically; first inspect the local log and remote configuration, then decide whether a reviewed merge is appropriate.', options: [{ label: 'Inspect local commits', value: 'git log' }, { label: 'Inspect remote URL', value: 'git remote -v' }, { label: 'Check repository state', value: 'git status' }] }
-  } else if (error === 'identity') {
-    title = 'Git needs an author identity'
-    description = 'Git records a name and email in every commit. These values are stored in this repository only.'
+  } else if (error === 'identity' || identityIncomplete) {
+    const missingName = !effectiveAuthorName
+    const missingEmail = !effectiveAuthorEmail
+    title = 'Git needs a complete author identity'
+    description = 'Every commit needs both a name and an email. Hyecode can prefill these from the connected GitHub account, while retaining any repository-specific value already configured.'
     health = 'setup'
-    question = { title: 'Set the author details for this repository', body: 'Use the name and email you want attached to commits in this project. Your email may be visible in public commit history.', options: [{ label: 'Set name', value: 'git config user.name "Your Name"' }, { label: 'Set email', value: 'git config user.email "you@example.com"' }] }
-    suggestions.push(command('Set local Git name', 'git config user.name "Your Name"', 'Replace the example value before running.', 'primary'))
+    const identityOptions = []
+    if (missingName) identityOptions.push({ label: 'Set author name', value: 'git config user.name "Your Name"' })
+    if (missingEmail) identityOptions.push({ label: 'Set author email', value: 'git config user.email "you@example.com"' })
+    question = { title: 'Complete the missing Git author details', body: 'Confirm both fields in the Git Identity panel. The email may appear in public commit history; a verified GitHub address or noreply address is an option.', options: identityOptions.length ? identityOptions : [{ label: 'Inspect repository configuration', value: 'git status' }] }
+    if (missingName) suggestions.push(command('Set local Git name', 'git config user.name "Your Name"', 'Replace the example value before running.', 'primary'))
+    if (missingEmail) suggestions.push(command('Set local Git email', 'git config user.email "you@example.com"', 'Replace the example value with the email you want recorded.', missingName ? 'normal' : 'primary'))
   } else if (error === 'upstream') {
     title = 'This branch has no upstream branch'
     description = 'The local branch exists, but Git does not know which remote branch should receive or supply its changes.'
