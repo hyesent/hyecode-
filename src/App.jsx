@@ -2540,15 +2540,75 @@ const HyeEditorCore = () => {
 
 const DebugConsolePanel = ({ entries, allEntries, counts, filter, setFilter, search, setSearch, input, setInput, onSubmit, onClear, busy, preserve, setPreserve, tab, setTab, expanded, setExpanded, onClose, running }) => {
   const endRef = useRef(null)
+  const [exportMenuOpen, setExportMenuOpen] = useState(false)
   useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }) }, [entries.length])
   const toggleExpanded = (id) => setExpanded(previous => { const next = new Set(previous); next.has(id) ? next.delete(id) : next.add(id); return next })
+  const exportSession = (format) => {
+    const records = Array.isArray(allEntries) ? allEntries : []
+    const exportedAt = new Date()
+    const stamp = exportedAt.toISOString().replace(/[:.]/g, '-').replace(/Z$/, '')
+    const fileName = `hyecode-debug-session-${stamp}.${format}`
+    const lines = format === 'md'
+      ? [
+          '# Hyecode Debug Session',
+          '',
+          `- Exported: ${exportedAt.toLocaleString()}`,
+          `- Entries: ${records.length}`,
+          `- Errors: ${counts.errors}`,
+          `- Warnings: ${counts.warnings}`,
+          `- Logs: ${counts.logs}`,
+          '',
+          '---',
+          '',
+          ...records.flatMap((entry, index) => {
+            const message = String(entry.message ?? '(empty message)')
+            const detail = entry.stack ? `\n\n**Stack / details**\n\n\`\`\`text\n${String(entry.stack).replace(/\`\`\`/g, '\`\`\u200b\`')}\n\`\`\`` : ''
+            return [`## ${index + 1}. ${String(entry.kind || 'log').toUpperCase()} · ${entry.time || new Date(entry.timestamp || 0).toLocaleTimeString()}`, '', message.split('\n').map(line => `> ${line}`).join('\n'), detail, '']
+          })
+        ]
+      : [
+          'HYECODE DEBUG SESSION',
+          `Exported: ${exportedAt.toLocaleString()}`,
+          `Entries: ${records.length} | Errors: ${counts.errors} | Warnings: ${counts.warnings} | Logs: ${counts.logs}`,
+          '='.repeat(72),
+          '',
+          ...records.flatMap((entry, index) => [
+            `[${index + 1}] ${String(entry.kind || 'log').toUpperCase()} | ${entry.time || new Date(entry.timestamp || 0).toLocaleTimeString()}`,
+            String(entry.message ?? '(empty message)'),
+            ...(entry.stack ? ['', 'STACK / DETAILS:', String(entry.stack)] : []),
+            '-'.repeat(72),
+            ''
+          ])
+        ]
+    const blob = new Blob([lines.join('\n')], { type: format === 'md' ? 'text/markdown;charset=utf-8' : 'text/plain;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = fileName
+    anchor.style.display = 'none'
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500)
+    setExportMenuOpen(false)
+  }
   const typeColor = (kind) => ({ error: '#ff6b6b', exception: '#ff6b6b', warn: '#e3b341', info: '#79c0ff', debug: '#a5a5a5', command: '#d2a8ff', result: '#7ee787', system: '#58a6ff' }[kind] || '#c9d1d9')
   return (
     <div className="overlay" style={{ zIndex: 2600, alignItems: 'flex-end', justifyContent: 'center' }} onClick={onClose}>
       <section onClick={event => event.stopPropagation()} style={{ width: '100%', height: 'min(78dvh, 720px)', minHeight: 300, display: 'flex', flexDirection: 'column', background: '#08090b', color: '#d4d4d4', border: '1px solid #292d33', borderBottom: 0, borderRadius: '16px 16px 0 0', boxShadow: '0 -18px 60px rgba(0,0,0,.55)', fontFamily: 'JetBrains Mono, ui-monospace, monospace', overflow: 'hidden' }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '12px 14px', borderBottom: '1px solid #25282e', background: '#0d0f12' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}><Terminal size={18} color="#58a6ff" /><div><div style={{ fontSize: 13, fontWeight: 700 }}>DEBUG CONSOLE</div></div></div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><button title="Clear" onClick={onClear} style={iconButtonStyle}><Trash2 size={15} /></button><button title="Close" onClick={onClose} style={iconButtonStyle}><X size={17} /></button></div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ position: 'relative' }}>
+            <button title="Download this session" aria-label="Download this session" aria-expanded={exportMenuOpen} onClick={() => setExportMenuOpen(value => !value)} style={iconButtonStyle}><Download size={15} /></button>
+            {exportMenuOpen && <div role="menu" style={{ position: 'absolute', right: 0, top: 'calc(100% + 7px)', zIndex: 20, minWidth: 158, padding: 5, border: '1px solid #303640', borderRadius: 9, background: '#11151b', boxShadow: '0 10px 28px rgba(0,0,0,.45)' }}>
+              <button role="menuitem" onClick={() => exportSession('md')} style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '9px 10px', border: 0, borderRadius: 6, background: 'transparent', color: '#dce5ef', textAlign: 'left', fontSize: 11 }}><FileText size={14} /> Download Markdown (.md)</button>
+              <button role="menuitem" onClick={() => exportSession('txt')} style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '9px 10px', border: 0, borderRadius: 6, background: 'transparent', color: '#dce5ef', textAlign: 'left', fontSize: 11 }}><FileText size={14} /> Download text (.txt)</button>
+            </div>}
+          </div>
+          <button title="Clear" onClick={onClear} style={iconButtonStyle}><Trash2 size={15} /></button>
+          <button title="Close" onClick={onClose} style={iconButtonStyle}><X size={17} /></button>
+        </div>
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '8px 10px', borderBottom: '1px solid #202329', overflowX: 'auto' }}>
         {[['console', 'Console'], ['errors', `Errors ${counts.errors}`], ['warn', `Warnings ${counts.warnings}`], ['log', `Logs ${counts.logs}`]].map(([value, label]) => <button key={value} onClick={() => setFilter(value)} style={{ ...smallTabStyle, color: filter === value ? '#58a6ff' : '#858b95', borderColor: filter === value ? '#23558c' : 'transparent', background: filter === value ? '#101d2b' : 'transparent' }}>{label}</button>)}
@@ -2560,7 +2620,7 @@ const DebugConsolePanel = ({ entries, allEntries, counts, filter, setFilter, sea
             <span style={{ color: '#606773', flexShrink: 0, fontSize: 10, paddingTop: 1 }}>{entry.time}</span>
             <span style={{ color: typeColor(entry.kind), fontWeight: 700, minWidth: 50, flexShrink: 0 }}>{entry.kind.toUpperCase()}</span>
             <div style={{ flex: 1, minWidth: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', color: typeColor(entry.kind) }}>{entry.message || '(empty message)'}</div>
-            {(entry.stack || entry.message.length > 100) && <button onClick={() => toggleExpanded(entry.id)} style={{ ...iconButtonStyle, padding: 3 }}>{expanded.has(entry.id) ? <ChevronUp size={13} /> : <ChevronDown size={13} />}</button>}
+            {(entry.stack || String(entry.message || '').length > 100) && <button onClick={() => toggleExpanded(entry.id)} style={{ ...iconButtonStyle, padding: 3 }}>{expanded.has(entry.id) ? <ChevronUp size={13} /> : <ChevronDown size={13} />}</button>}
           </div>
           {expanded.has(entry.id) && <pre style={{ margin: '0 12px 10px 90px', padding: 10, background: '#050607', color: '#9da7b3', fontSize: 10, lineHeight: 1.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', borderRadius: 5 }}>{entry.stack || entry.message}</pre>}
         </div>)}

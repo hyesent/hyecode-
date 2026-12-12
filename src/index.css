@@ -1778,6 +1778,16 @@ input, textarea, select {
 .git-center-command-bar > button:disabled { opacity: .42; }
 .git-center-compose-hint { margin: 6px 2px 0; color: #61738a; font-size: 8px; }
 .git-center-chat { display: grid; gap: 12px; padding: 12px 14px 18px; border-top: 1px solid rgba(139,164,196,.11); }
+.git-center-chat-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 31px; padding-bottom: 7px; border-bottom: 1px solid rgba(139,164,196,.09); }
+.git-center-chat-toolbar > div:first-child { display: grid; gap: 3px; }
+.git-center-chat-toolbar strong { color: #7188a5; font-size: 8px; font-weight: 800; letter-spacing: .13em; }
+.git-center-chat-toolbar small { color: #596a80; font-size: 8px; }
+.git-center-export-wrap { position: relative; }
+.git-center-export-button { display: grid; place-items: center; width: 31px; height: 31px; color: #a9c9ed; background: rgba(91,145,207,.1); border: 1px solid rgba(127,174,226,.2); border-radius: 9px; }
+.git-center-export-button:disabled { opacity: .35; }
+.git-center-export-menu { position: absolute; z-index: 5; top: calc(100% + 7px); right: 0; display: grid; min-width: 190px; gap: 2px; padding: 5px; background: #101722; border: 1px solid rgba(139,171,211,.24); border-radius: 10px; box-shadow: 0 12px 30px rgba(0,0,0,.48); }
+.git-center-export-menu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 10px; color: #d4e2f3; background: transparent; border: 0; border-radius: 7px; text-align: left; font-size: 9px; white-space: nowrap; }
+.git-center-export-menu button:active { background: rgba(110,158,213,.14); }
 .git-center-empty { display: grid; justify-items: center; gap: 6px; padding: 22px 14px; color: #6f88a6; text-align: center; }
 .git-center-empty strong { color: #aebed2; font-size: 10px; }
 .git-center-empty p { max-width: 290px; margin: 0; color: #66768c; font-size: 9px; line-height: 1.55; }

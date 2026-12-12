@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Capacitor, registerPlugin } from '@capacitor/core'
-import { GitBranch, GitCommit, GitPullRequest, RefreshCw, X, ArrowUpRight, AlertTriangle, CheckCircle2, CircleDot, ShieldCheck, ChevronRight, History, GitFork, Link2, Loader2, Copy, ExternalLink } from 'lucide-react'
+import { GitBranch, GitCommit, GitPullRequest, RefreshCw, X, ArrowUpRight, AlertTriangle, CheckCircle2, CircleDot, ShieldCheck, ChevronRight, History, GitFork, Link2, Loader2, Copy, ExternalLink, Download, FileText } from 'lucide-react'
 import { getGitGuidance, parseGitCommand, gitErrorKind } from './gitIntelligence.js'
 
 const GitBridge = registerPlugin('GitBridge')
@@ -61,6 +61,7 @@ export default function GitCenter({ workspacePath, githubToken, githubUser, gith
   const [pendingConfirmation, setPendingConfirmation] = useState(null)
   const [selectedRepo, setSelectedRepo] = useState('')
   const [message, setMessage] = useState('')
+  const [exportMenuOpen, setExportMenuOpen] = useState(false)
   const [identityName, setIdentityName] = useState(() => String(gitIdentity?.name || githubUser?.name || githubUser?.login || ''))
   const [identityEmail, setIdentityEmail] = useState(() => String(gitIdentity?.email || githubUser?.email || ''))
   const [identityExpanded, setIdentityExpanded] = useState(() => !gitIdentity?.name || !gitIdentity?.email)
@@ -92,6 +93,64 @@ export default function GitCenter({ workspacePath, githubToken, githubUser, gith
     setHistory(previous => [...previous, { id, kind: 'command', command: safeCommand, response: safeResponse, ok, error: !ok, createdAt: Date.now(), ...extra }].slice(-40))
     setLastCommand(safeCommand)
     setLastError(ok ? '' : safeResponse)
+  }
+
+  const exportGitSession = (format) => {
+    const records = Array.isArray(history) ? history : []
+    const exportedAt = new Date()
+    const stamp = exportedAt.toISOString().replace(/[:.]/g, '-').replace(/Z$/, '')
+    const projectName = String(workspacePath || 'workspace').replace(/\\/g, '/').split('/').filter(Boolean).pop() || 'workspace'
+    const safeProjectName = projectName.replace(/[^a-z0-9._-]+/gi, '-').slice(0, 48) || 'workspace'
+    const fileName = `hyecode-git-session-${safeProjectName}-${stamp}.${format}`
+    const lines = format === 'md'
+      ? [
+          '# Hyecode Git Center Session',
+          '',
+          `- Workspace: ${safeProjectName}`,
+          `- Exported: ${exportedAt.toLocaleString()}`,
+          `- Operations: ${records.length}`,
+          `- Successful: ${records.filter(item => item.ok).length}`,
+          `- Failed: ${records.filter(item => !item.ok).length}`,
+          '',
+          '---',
+          '',
+          ...records.flatMap((item, index) => {
+            const date = new Date(Number(item.createdAt || 0))
+            const commandText = redactSensitive(item.command || '(operation)')
+            const responseText = redactSensitive(item.response || '(no response)')
+            const reflog = item.reflogEntries?.length ? `\n\n**Reflog details**\n\n${item.reflogEntries.map(entry => `- ${entry.shortId || entry.id}: ${redactSensitive(entry.comment || '')} · ${entry.author || 'Unknown author'}`).join('\n')}` : ''
+            return [`## ${index + 1}. ${item.ok ? 'SUCCESS' : 'FAILED'} · ${Number.isFinite(date.getTime()) ? date.toLocaleString() : 'Unknown time'}`, '', '**Command / operation**', '', '```bash', commandText.replace(/```/g, '`\u200b``'), '```', '', '**Response**', '', '```text', responseText.replace(/```/g, '`\u200b``'), '```', reflog, '', '---', '']
+          })
+        ]
+      : [
+          'HYECODE GIT CENTER SESSION',
+          `Workspace: ${safeProjectName}`,
+          `Exported: ${exportedAt.toLocaleString()}`,
+          `Operations: ${records.length} | Successful: ${records.filter(item => item.ok).length} | Failed: ${records.filter(item => !item.ok).length}`,
+          '='.repeat(72),
+          '',
+          ...records.flatMap((item, index) => [
+            `[${index + 1}] ${item.ok ? 'SUCCESS' : 'FAILED'} | ${new Date(Number(item.createdAt || 0)).toLocaleString()}`,
+            `COMMAND / OPERATION: ${redactSensitive(item.command || '(operation)')}`,
+            '',
+            'RESPONSE:',
+            redactSensitive(item.response || '(no response)'),
+            ...(item.reflogEntries?.length ? ['', 'REFLOG DETAILS:', ...item.reflogEntries.map(entry => `${entry.shortId || entry.id}: ${redactSensitive(entry.comment || '')} · ${entry.author || 'Unknown author'}`)] : []),
+            '-'.repeat(72),
+            ''
+          ])
+        ]
+    const blob = new Blob([lines.join('\n')], { type: format === 'md' ? 'text/markdown;charset=utf-8' : 'text/plain;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = fileName
+    anchor.style.display = 'none'
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500)
+    setExportMenuOpen(false)
   }
 
   const saveIdentity = () => {
@@ -333,6 +392,16 @@ ${statusResponse(fetched)}`, true)
           </section>
 
           <section className="git-center-chat" aria-live="polite">
+            <div className="git-center-chat-toolbar">
+              <div><strong>GIT ACTIVITY</strong><small>{history.length} retained operation{history.length === 1 ? '' : 's'}</small></div>
+              <div className="git-center-export-wrap">
+                <button type="button" className="git-center-export-button" title="Download Git session" aria-label="Download Git session" aria-expanded={exportMenuOpen} disabled={history.length === 0} onClick={() => setExportMenuOpen(value => !value)}><Download size={15}/></button>
+                {exportMenuOpen && <div className="git-center-export-menu" role="menu">
+                  <button type="button" role="menuitem" onClick={() => exportGitSession('md')}><FileText size={14}/> Download Markdown (.md)</button>
+                  <button type="button" role="menuitem" onClick={() => exportGitSession('txt')}><FileText size={14}/> Download text (.txt)</button>
+                </div>}
+              </div>
+            </div>
             {history.length === 0 ? <div className="git-center-empty"><GitCommit size={22}/><strong>Your Git activity will appear here</strong><p>Commands and their actual responses are recorded here. Nothing runs when you tap a suggestion.</p></div> : history.map(item => <article key={item.id} className={`git-center-entry ${item.ok ? '' : 'failed'}`}>
               <div className="git-center-entry-label"><span className="git-center-dot"/>{item.kind === 'command' ? 'COMMAND' : 'GIT CENTER'}<time>{new Date(item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time></div>
               <div className="git-center-code-pill">{item.command}</div>
