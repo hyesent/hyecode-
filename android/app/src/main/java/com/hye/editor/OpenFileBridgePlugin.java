@@ -4,6 +4,12 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.OpenableColumns;
+import android.provider.MediaStore;
+import android.content.ContentValues;
+import android.os.Build;
+import android.os.Environment;
+import java.io.File;
+import java.io.FileOutputStream;
 import android.util.Base64;
 
 import com.getcapacitor.JSObject;
@@ -121,6 +127,55 @@ public class OpenFileBridgePlugin extends Plugin {
         } catch (Exception error) {
             clearConsumedIntent();
             call.reject(error.getMessage() == null ? "Could not open this file or shared content in Hyecode." : error.getMessage(), error);
+        }
+    }
+
+    @PluginMethod
+    public void saveDownload(PluginCall call) {
+        String fileName = call.getString("fileName");
+        String content = call.getString("content");
+        String mimeType = call.getString("mimeType", "text/plain");
+        if (fileName == null || fileName.trim().isEmpty() || content == null) {
+            call.reject("A file name and file contents are required.");
+            return;
+        }
+        try {
+            Uri savedUri;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                values.put(MediaStore.Downloads.MIME_TYPE, mimeType);
+                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                values.put(MediaStore.Downloads.IS_PENDING, 1);
+                Uri uri = getContext().getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (uri == null) throw new IllegalStateException("Android could not create the download file.");
+                try (OutputStream output = getContext().getContentResolver().openOutputStream(uri)) {
+                    if (output == null) throw new IllegalStateException("Android could not write the download file.");
+                    output.write(content.getBytes(StandardCharsets.UTF_8));
+                    output.flush();
+                }
+                ContentValues ready = new ContentValues();
+                ready.put(MediaStore.Downloads.IS_PENDING, 0);
+                getContext().getContentResolver().update(uri, ready, null, null);
+                savedUri = uri;
+            } else {
+                File downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                if (!downloads.exists() && !downloads.mkdirs()) throw new IllegalStateException("Could not create the Downloads folder.");
+                File outputFile = new File(downloads, fileName);
+                try (FileOutputStream output = new FileOutputStream(outputFile)) {
+                    output.write(content.getBytes(StandardCharsets.UTF_8));
+                    output.flush();
+                }
+                savedUri = Uri.fromFile(outputFile);
+            }
+            JSObject result = new JSObject();
+            result.put("saved", true);
+            result.put("uri", savedUri.toString());
+            result.put("fileName", fileName);
+            result.put("location", "Downloads");
+            call.resolve(result);
+        } catch (Exception error) {
+            call.reject(error.getMessage() == null ? "Could not save the download." : error.getMessage(), error);
         }
     }
 

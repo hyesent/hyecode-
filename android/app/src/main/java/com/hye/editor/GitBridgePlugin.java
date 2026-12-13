@@ -561,11 +561,18 @@ public class GitBridgePlugin extends Plugin {
                 if ("create".equals(action)) {
                     String name = call.getString("name");
                     if (name == null || name.trim().isEmpty()) throw new IllegalArgumentException("Enter a branch name.");
-                    if (call.getBoolean("switchAfterCreate", false)) git.checkout().setCreateBranch(true).setName(name.trim()).call();
-                    else {
+                    String startPoint = call.getString("startPoint");
+                    String trackRemote = call.getString("trackRemote");
+                    if (call.getBoolean("switchAfterCreate", false)) {
                         org.eclipse.jgit.api.CreateBranchCommand create = git.branchCreate().setName(name.trim());
-                        String startPoint = call.getString("startPoint");
                         if (startPoint != null && !startPoint.trim().isEmpty()) create.setStartPoint(startPoint.trim());
+                        if (trackRemote != null && !trackRemote.trim().isEmpty()) create.setUpstreamMode(org.eclipse.jgit.api.CreateBranchCommand.SetupUpstreamMode.TRACK);
+                        create.call();
+                        git.checkout().setName(name.trim()).call();
+                    } else {
+                        org.eclipse.jgit.api.CreateBranchCommand create = git.branchCreate().setName(name.trim());
+                        if (startPoint != null && !startPoint.trim().isEmpty()) create.setStartPoint(startPoint.trim());
+                        if (trackRemote != null && !trackRemote.trim().isEmpty()) create.setUpstreamMode(org.eclipse.jgit.api.CreateBranchCommand.SetupUpstreamMode.TRACK);
                         create.call();
                     }
                 } else if ("switch".equals(action)) {
@@ -578,9 +585,13 @@ public class GitBridgePlugin extends Plugin {
                     if (upstreamBranch == null || upstreamBranch.trim().isEmpty()) throw new IllegalArgumentException("Choose a remote tracking branch.");
                     String remoteRef = "refs/remotes/" + remote + "/" + upstreamBranch.trim();
                     if (git.getRepository().resolve(remoteRef) == null) throw new IllegalStateException("Remote tracking branch not found: " + remoteRef + ". Fetch the remote first.");
-                    String current = git.getRepository().getBranch();
-                    git.getRepository().getConfig().setString("branch", current, "remote", remote);
-                    git.getRepository().getConfig().setString("branch", current, "merge", "refs/heads/" + upstreamBranch.trim());
+                    String localBranch = call.getString("localBranch");
+                    if (localBranch == null || localBranch.trim().isEmpty()) localBranch = git.getRepository().getBranch();
+                    if (git.getRepository().findRef(Constants.R_HEADS + localBranch.trim()) == null) {
+                        throw new IllegalStateException("Local branch not found: " + localBranch.trim());
+                    }
+                    git.getRepository().getConfig().setString("branch", localBranch.trim(), "remote", remote);
+                    git.getRepository().getConfig().setString("branch", localBranch.trim(), "merge", "refs/heads/" + upstreamBranch.trim());
                     git.getRepository().getConfig().save();
                 } else if ("delete".equals(action)) {
                     String name = call.getString("name");
@@ -593,7 +604,24 @@ public class GitBridgePlugin extends Plugin {
                 org.eclipse.jgit.api.ListBranchCommand listCommand = git.branchList();
                 if (call.getBoolean("all", false)) listCommand.setListMode(org.eclipse.jgit.api.ListBranchCommand.ListMode.ALL);
                 for (Ref ref : listCommand.call()) {
-                    JSObject item = new JSObject(); item.put("name", Repository.shortenRefName(ref.getName())); item.put("id", ref.getObjectId() == null ? "" : ref.getObjectId().name()); item.put("current", Repository.shortenRefName(ref.getName()).equals(git.getRepository().getBranch())); branches.put(item);
+                    String fullRefName = ref.getName();
+                    boolean remoteBranch = fullRefName.startsWith(Constants.R_REMOTES);
+                    String shortName = Repository.shortenRefName(fullRefName);
+                    JSObject item = new JSObject();
+                    item.put("name", shortName);
+                    item.put("fullRef", fullRefName);
+                    item.put("remote", remoteBranch);
+                    if (remoteBranch) {
+                        String remotePath = fullRefName.substring(Constants.R_REMOTES.length());
+                        int separator = remotePath.indexOf('/');
+                        if (separator > 0 && separator < remotePath.length() - 1) {
+                            item.put("remoteName", remotePath.substring(0, separator));
+                            item.put("remoteBranch", remotePath.substring(separator + 1));
+                        }
+                    }
+                    item.put("id", ref.getObjectId() == null ? "" : ref.getObjectId().name());
+                    item.put("current", !remoteBranch && shortName.equals(git.getRepository().getBranch()));
+                    branches.put(item);
                 }
                 JSObject result = inspectFolder(directory(call)); result.put("branches", branches); result.put("message", "Branch operation completed."); return result;
             }
