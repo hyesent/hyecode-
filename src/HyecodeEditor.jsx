@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { parse as parseJavaScript } from '@babel/parser'
 import { buildRankedSuggestions, collectProjectSymbols } from './suggestionEngine.js'
-import { parseWithTreeSitter } from './services/treeSitterService.js'
-import { HyecodeLspClient } from './services/lspClient.js'
+import { parseWithTreeSitter } from './treeSitterService.js'
+import { HyecodeLspClient } from './lspClient.js'
 
 const PAIRS = { '(': ')', '[': ']', '{': '}' }
 const CLOSERS = new Set(Object.values(PAIRS))
