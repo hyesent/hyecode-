@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { parse as parseJavaScript } from '@babel/parser'
 import { buildRankedSuggestions, collectProjectSymbols } from './suggestionEngine.js'
+import { parseWithTreeSitter } from './services/treeSitterService.js'
+import { HyecodeLspClient } from './services/lspClient.js'
 
 const PAIRS = { '(': ')', '[': ']', '{': '}' }
 const CLOSERS = new Set(Object.values(PAIRS))
@@ -307,11 +309,22 @@ function tokenNodes(text, tokens, bracketPositions, bracketColors, findMatches =
   })
 }
 
+
+const lspDocumentUri = (path, file) => {
+  const raw = String(path || file?.path || file?.name || 'untitled').replace(/\\/g, '/')
+  const safe = raw.split('/').map(part => encodeURIComponent(part)).join('/')
+  return `file:///${safe.replace(/^\/+/, '')}`
+}
+
 const HyecodeEditor = ({
   path = '', value = '', language = 'plaintext', file = null, files = [], onChange,
-  onMount, onUnmount, onOpenFile, showMinimap = false, wordWrap = false, fontSize = 12,
+  onMount, onUnmount, onOpenFile, onSelectionAction, onTreeSitterData, showMinimap = false, wordWrap = false, fontSize = 12, customKeyboardEnabled = false, selectionMode = false, lspEndpoint = import.meta.env.VITE_LSP_WEBSOCKET_URL || '',
 }) => {
   const [draft, setDraft] = useState(String(value ?? ''))
+  const [treeSitterData, setTreeSitterData] = useState(null)
+  const treeSitterDataRef = useRef(null)
+  const [lspDiagnostics, setLspDiagnostics] = useState([])
+  const lspRef = useRef(null)
   const [selection, setSelection] = useState({ start: 0, end: 0 })
   const [scroll, setScroll] = useState({ top: 0, left: 0 })
   const [suggestionsOpen, setSuggestionsOpen] = useState(false)
@@ -324,7 +337,11 @@ const HyecodeEditor = ({
   const [replaceValue, setReplaceValue] = useState('')
   const [findIndex, setFindIndex] = useState(0)
   const findInputRef = useRef(null)
-  const [readOnly, setReadOnly] = useState(false)
+  const [inputMode, setInputMode] = useState(customKeyboardEnabled ? 'none' : 'text')
+  const [selectionReplaceOpen, setSelectionReplaceOpen] = useState(false)
+  const [selectionReplaceValue, setSelectionReplaceValue] = useState('')
+  const [goToLineOpen, setGoToLineOpen] = useState(false)
+  const [goToLineValue, setGoToLineValue] = useState('')
   const rootRef = useRef(null)
   const inputRef = useRef(null)
   const scrollRef = useRef(null)
@@ -332,7 +349,7 @@ const HyecodeEditor = ({
   const draftRef = useRef(draft)
   const selectionRef = useRef(selection)
   const propsRef = useRef({ onChange, onMount, onUnmount, onOpenFile, file, files, language, path })
-  const optionsRef = useRef({ readOnly: false, domReadOnly: false })
+  const optionsRef = useRef({ inputMode: customKeyboardEnabled ? 'none' : 'text' })
   const historyRef = useRef({ undo: [], redo: [], lastAt: 0, lastValue: String(value ?? '') })
   const listenersRef = useRef({ focus: new Set(), blur: new Set() })
   const changeListenersRef = useRef(new Set())
@@ -340,7 +357,7 @@ const HyecodeEditor = ({
   const fileMarkerCacheRef = useRef(new WeakMap())
   const apiRef = useRef(null)
 
-  propsRef.current = { onChange, onMount, onUnmount, onOpenFile, file, files, language, path }
+  propsRef.current = { onChange, onMount, onUnmount, onOpenFile, onSelectionAction, onTreeSitterData, file, files, language, path }
   draftRef.current = draft
   selectionRef.current = selection
 
@@ -360,6 +377,59 @@ const HyecodeEditor = ({
       })
     }
   }, [value])
+
+  useEffect(() => { setInputMode(customKeyboardEnabled ? 'none' : 'text') }, [customKeyboardEnabled])
+
+  // Tree-sitter parses supported files asynchronously so parsing never blocks a keystroke.
+  useEffect(() => {
+    let cancelled = false
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await parseWithTreeSitter(draft, language)
+        if (!cancelled) {
+          setTreeSitterData(result)
+          treeSitterDataRef.current = result
+          propsRef.current.onTreeSitterData?.(result)
+        }
+      } catch (error) {
+        if (!cancelled) { setTreeSitterData(null); treeSitterDataRef.current = null }
+      }
+    }, 120)
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [draft, language])
+
+  // LSP is activated only when a WebSocket language-server bridge is configured.
+  useEffect(() => {
+    if (!lspEndpoint) return undefined
+    let cancelled = false
+    const client = new HyecodeLspClient(lspEndpoint, {
+      onDiagnostics: params => {
+        if (cancelled || params?.uri !== lspDocumentUri(propsRef.current.path, propsRef.current.file)) return
+        setLspDiagnostics((params.diagnostics || []).map(item => ({
+          fileId: propsRef.current.file?.id,
+          startLineNumber: (item.range?.start?.line || 0) + 1,
+          startColumn: (item.range?.start?.character || 0) + 1,
+          endLineNumber: (item.range?.end?.line || 0) + 1,
+          endColumn: (item.range?.end?.character || 0) + 1,
+          severity: item.severity === 1 ? 8 : item.severity === 2 ? 4 : 2,
+          message: item.message,
+          source: item.source || 'LSP'
+        })))
+      }
+    })
+    lspRef.current = client
+    client.connect().then(() => {
+      if (cancelled) return client.shutdown()
+      const uri = lspDocumentUri(propsRef.current.path, propsRef.current.file)
+      client.openDocument(uri, String(propsRef.current.language || 'plaintext').toLowerCase(), draftRef.current)
+    }).catch(() => { if (!cancelled) setLspDiagnostics([]) })
+    return () => { cancelled = true; client.shutdown(); if (lspRef.current === client) lspRef.current = null }
+  }, [lspEndpoint, path, file?.id, language])
+
+  useEffect(() => {
+    if (lspRef.current?.opened) lspRef.current.changeDocument(draft)
+  }, [draft])
+
 
   const lines = useMemo(() => draft.split('\n'), [draft])
   const tokens = useMemo(() => tokenize(draft, language), [draft, language])
@@ -390,7 +460,13 @@ const HyecodeEditor = ({
       return cached.markers
     })
   }, [draft, files, file?.id, language])
-  markersRef.current = projectMarkers
+  const treeSitterMarkers = useMemo(() => (treeSitterData?.errors || []).map(item => ({
+    fileId: file?.id, startLineNumber: item.startLine, startColumn: item.startColumn,
+    endLineNumber: item.endLine, endColumn: item.endColumn, severity: 8,
+    message: item.message, source: `Tree-sitter (${treeSitterData.grammar})`
+  })), [treeSitterData, file?.id])
+  const allMarkers = useMemo(() => [...projectMarkers, ...treeSitterMarkers, ...lspDiagnostics], [projectMarkers, treeSitterMarkers, lspDiagnostics])
+  markersRef.current = allMarkers
   const findMatches = useMemo(() => {
     if (!findValue) return []
     const haystack = draft.toLowerCase()
@@ -711,6 +787,18 @@ const HyecodeEditor = ({
       case 'editor.action.moveLinesUp': moveLines(-1); break
       case 'editor.action.moveLinesDown': moveLines(1); break
       case 'editor.action.formatDocument': propsRef.current.onFormat?.(); break
+      case 'editor.action.startFind': setFindOpen(true); setFindExpanded(false); requestAnimationFrame(() => findInputRef.current?.focus()); break
+      case 'editor.action.startReplace': setFindOpen(true); setFindExpanded(true); requestAnimationFrame(() => findInputRef.current?.focus()); break
+      case 'editor.action.triggerSuggest': setSuggestionsOpen(true); setSuggestionIndex(0); break
+      case 'editor.action.addSelectionToNextFindMatch': {
+        const selected = valueNow.slice(start, end) || wordAt(valueNow, end)?.word || ''
+        if (selected) {
+          const nextIndex = valueNow.indexOf(selected, Math.max(end, start) + (start === end ? 0 : 1))
+          if (nextIndex >= 0) setSelectionOffsets(nextIndex, nextIndex + selected.length, true)
+        }
+        break
+      }
+      case 'editor.action.goToLine': setGoToLineOpen(true); setGoToLineValue(String(offsetToPosition(valueNow, end).lineNumber)); requestAnimationFrame(() => rootRef.current?.querySelector('.hye-editor-goto-line input')?.focus()); break
       case 'editor.action.marker.next':
       case 'editor.action.marker.prev': {
         const issueList = markersRef.current.filter(item => item.fileId === propsRef.current.file?.id).sort((a, b) => a.startLineNumber - b.startLineNumber || a.startColumn - b.startColumn)
@@ -746,7 +834,7 @@ const HyecodeEditor = ({
       getDomNode: () => rootRef.current,
       updateOptions: options => {
         optionsRef.current = { ...optionsRef.current, ...options }
-        if ('domReadOnly' in options || 'readOnly' in options) setReadOnly(Boolean(optionsRef.current.domReadOnly || optionsRef.current.readOnly))
+        if ('inputMode' in options) setInputMode(options.inputMode === 'none' ? 'none' : 'text')
         if ('wordWrap' in options) propsRef.current.onWordWrap?.(options.wordWrap === 'on')
       },
       revealPositionInCenter: position => {
@@ -759,6 +847,7 @@ const HyecodeEditor = ({
       onDidBlurEditorText: callback => listen('blur', callback),
       onDidChangeModelContent: callback => { changeListenersRef.current.add(callback); return { dispose: () => changeListenersRef.current.delete(callback) } },
       getMarkers: () => markersRef.current,
+      getFoldingRanges: () => treeSitterDataRef.current?.folds || [],
       dispose: () => {},
     }
   }
@@ -902,7 +991,7 @@ const HyecodeEditor = ({
   const activeLineTop = (gutterRows.slice(0, Math.max(0, activePosition.lineNumber - 1)).reduce((total, row) => total + row.wraps, 0) * lineHeight) + 8
 
   return (
-    <div className={`hyecode-editor ${showMinimap ? 'has-minimap' : ''}`} ref={rootRef} data-language={language} style={{ gridTemplateColumns: `${gutterWidth}px minmax(0, 1fr)` }}>
+    <div className={`hyecode-editor ${showMinimap ? 'has-minimap' : ''} ${selectionMode ? 'selection-mode' : ''}`} ref={rootRef} data-language={language} data-tree-sitter={treeSitterData?.grammar || "unavailable"} data-fold-ranges={treeSitterData?.folds?.length || 0} style={{ gridTemplateColumns: `${gutterWidth}px minmax(0, 1fr)` }}>
       <div className="hye-editor-gutter" ref={gutterRef} aria-hidden="true">
         <div className="hye-editor-gutter-inner" style={{ transform: `translateY(${-scroll.top}px)` }}>
           {gutterRows.map(row => <div className={`hye-editor-gutter-line ${activePosition.lineNumber === row.number ? 'active' : ''}`} key={row.number} style={{ height: lineHeight * row.wraps, lineHeight: `${lineHeight}px` }} onMouseDown={event => { event.preventDefault(); const offset = positionToOffset(draftRef.current, { lineNumber: row.number, column: 1 }); setSelectionOffsets(offset, positionToOffset(draftRef.current, { lineNumber: row.number, column: draftRef.current.split('\n')[row.number - 1].length + 1 }), true) }}>{row.number}</div>)}
@@ -931,8 +1020,8 @@ const HyecodeEditor = ({
               autoCapitalize="off"
               autoCorrect="off"
               autoComplete="off"
-              inputMode={readOnly ? 'none' : 'text'}
-              readOnly={readOnly}
+              inputMode={inputMode}
+              readOnly={selectionMode}
               wrap={wordWrap ? 'soft' : 'off'}
               aria-label="Code editor"
               style={{ fontSize: `${fontSize}px`, lineHeight: `${lineHeight}px`, minHeight: `calc(100% - 16px)` }}
@@ -942,12 +1031,20 @@ const HyecodeEditor = ({
         {showMinimap && <div className="hye-editor-minimap" onClick={event => { const bounds = event.currentTarget.getBoundingClientRect(); const ratio = Math.max(0, Math.min(1, (event.clientY - bounds.top) / bounds.height)); if (scrollRef.current) scrollRef.current.scrollTop = ratio * Math.max(0, scrollRef.current.scrollHeight - scrollRef.current.clientHeight) }} title="Click to navigate through the file">
           {minimapLines.map(({ line, index }) => <div key={index} className={index + 1 === activePosition.lineNumber ? 'active' : ''} style={{ width: `${Math.max(5, Math.min(100, line.length / longestLine * 100))}%` }} />)}
         </div>}
+        {selectionMode && selection.start !== selection.end && <div className="hye-selection-actions" onMouseDown={event => event.preventDefault()}>
+          <button onClick={() => propsRef.current.onSelectionAction?.('copy', draftRef.current.slice(selection.start, selection.end))}>Copy</button>
+          <button onClick={() => { propsRef.current.onSelectionAction?.('cut', draftRef.current.slice(selection.start, selection.end)); replaceOffsets(selection.start, selection.end, '', 'programmatic') }}>Cut</button>
+          <button onClick={() => replaceOffsets(selection.start, selection.end, '', 'programmatic')}>Delete</button>
+          <button onClick={() => { setSelectionReplaceValue(''); setSelectionReplaceOpen(true); requestAnimationFrame(() => rootRef.current?.querySelector('.hye-selection-replace input')?.focus()) }}>Replace</button>
+        </div>}
+        {selectionMode && selectionReplaceOpen && selection.start !== selection.end && <div className="hye-selection-replace" onMouseDown={event => event.stopPropagation()}><input value={selectionReplaceValue} onChange={event => setSelectionReplaceValue(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); replaceOffsets(selection.start, selection.end, selectionReplaceValue, 'programmatic'); setSelectionReplaceOpen(false) } }} placeholder="Replace selected code with…" inputMode={inputMode}/><button onClick={() => { replaceOffsets(selection.start, selection.end, selectionReplaceValue, 'programmatic'); setSelectionReplaceOpen(false) }}>Apply</button><button onClick={() => setSelectionReplaceOpen(false)}>×</button></div>}
+        {goToLineOpen && <div className="hye-editor-goto-line" onMouseDown={event => event.stopPropagation()}><input value={goToLineValue} onChange={event => setGoToLineValue(event.target.value.replace(/[^0-9]/g, ''))} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); const line = Math.max(1, Math.min(lines.length, Number(goToLineValue) || 1)); const offset = positionToOffset(draftRef.current, { lineNumber: line, column: 1 }); setSelectionOffsets(offset, offset, true); apiRef.current?.revealPositionInCenter({ lineNumber: line, column: 1 }); setGoToLineOpen(false); inputRef.current?.focus({ preventScroll: true }) } }} inputMode={inputMode} placeholder="Line number"/><button onClick={() => { const line = Math.max(1, Math.min(lines.length, Number(goToLineValue) || 1)); const offset = positionToOffset(draftRef.current, { lineNumber: line, column: 1 }); setSelectionOffsets(offset, offset, true); apiRef.current?.revealPositionInCenter({ lineNumber: line, column: 1 }); setGoToLineOpen(false); inputRef.current?.focus({ preventScroll: true }) }}>Go</button><button onClick={() => setGoToLineOpen(false)}>×</button></div>}
         {suggestionsOpen && suggestions.length > 0 && <div className="hye-editor-suggestions" role="listbox">
           {suggestions.map((item, index) => <button key={`${item.label}-${index}`} className={index === suggestionIndex ? 'active' : ''} onMouseDown={event => event.preventDefault()} onClick={() => chooseSuggestion(item)} role="option" aria-selected={index === suggestionIndex}><span>{item.label}</span><small>{item.detail || item.kind}</small></button>)}
         </div>}
         {findOpen && <div className={`hye-editor-find-panel ${findExpanded ? 'expanded' : ''}`} onMouseDown={event => event.stopPropagation()}>
           <div className="hye-editor-find-row">
-            <input ref={findInputRef} inputMode={readOnly ? 'none' : 'text'} value={findValue} onChange={event => { setFindValue(event.target.value); setFindIndex(0) }} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); selectFindMatch(findIndex + (event.shiftKey ? -1 : 1)) } else if (event.key === 'Escape') { event.preventDefault(); setFindOpen(false); inputRef.current?.focus({ preventScroll: true }) } }} placeholder="Find in file" aria-label="Find in file" />
+            <input ref={findInputRef} inputMode={inputMode} value={findValue} onChange={event => { setFindValue(event.target.value); setFindIndex(0) }} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); selectFindMatch(findIndex + (event.shiftKey ? -1 : 1)) } else if (event.key === 'Escape') { event.preventDefault(); setFindOpen(false); inputRef.current?.focus({ preventScroll: true }) } }} placeholder="Find in file" aria-label="Find in file" />
             <span>{findMatches.length ? `${Math.min(findIndex + 1, findMatches.length)} / ${findMatches.length}` : '0 / 0'}</span>
             <button title="Previous match" onClick={() => selectFindMatch(findIndex - 1)}>↑</button>
             <button title="Next match" onClick={() => selectFindMatch(findIndex + 1)}>↓</button>
@@ -955,7 +1052,7 @@ const HyecodeEditor = ({
             <button title="Close find" onClick={() => { setFindOpen(false); inputRef.current?.focus({ preventScroll: true }) }}>×</button>
           </div>
           {findExpanded && <div className="hye-editor-find-row replace">
-            <input value={replaceValue} onChange={event => setReplaceValue(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); replaceFindMatch() } }} placeholder="Replace with" aria-label="Replace with" />
+            <input inputMode={inputMode} value={replaceValue} onChange={event => setReplaceValue(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); replaceFindMatch() } }} placeholder="Replace with" aria-label="Replace with" />
             <button onClick={replaceFindMatch} disabled={!findMatches.length}>Replace</button>
             <button onClick={replaceAllFindMatches} disabled={!findMatches.length}>Replace all</button>
           </div>}

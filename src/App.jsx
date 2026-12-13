@@ -38,7 +38,7 @@ const mediaKindForFile = (name = '', mimeType = '') => {
   if (['.mp4','.webm','.mov','.m4v','.avi','.mkv'].includes(ext)) return 'video'
   if (ext === '.pdf') return 'pdf'
   if (ext === '.svg') return 'svg'
-  if (['.zip','.gz','.7z','.rar','.tar'].includes(ext)) return 'archive'
+  if (['.zip','.gz','.7z','.rar','.tar','.tgz'].includes(ext)) return 'archive'
   if (['.json','.jsonc'].includes(ext)) return 'json'
   if (['.md','.mdx','.txt','.log'].includes(ext)) return 'text'
   return 'code'
@@ -50,7 +50,7 @@ const mimeForFile = (name = '') => ({
 }[extensionOf(name)] || 'application/octet-stream')
 
 const LAZY_WORKSPACE_DIRS = new Set(['node_modules', 'vendor', 'dist', 'build', '.next', '.nuxt', '.expo', '.gradle', '.idea', '.dart_tool', 'pods', 'coverage', 'target', '.turbo', '.cache'])
-const BINARY_WORKSPACE_EXTS = new Set(['.png','.jpg','.jpeg','.gif','.webp','.avif','.ico','.bmp','.tif','.tiff','.mp3','.wav','.ogg','.oga','.m4a','.aac','.flac','.opus','.mp4','.webm','.mov','.m4v','.avi','.mkv','.pdf','.zip','.gz','.7z','.rar','.tar','.exe','.dll','.so','.class','.jar','.pyc','.wasm','.woff','.woff2','.ttf','.otf','.eot','.sqlite','.db','.bin','.apk','.aab'])
+const BINARY_WORKSPACE_EXTS = new Set(['.png','.jpg','.jpeg','.gif','.webp','.avif','.ico','.bmp','.tif','.tiff','.mp3','.wav','.ogg','.oga','.m4a','.aac','.flac','.opus','.mp4','.webm','.mov','.m4v','.avi','.mkv','.pdf','.zip','.gz','.7z','.rar','.tar','.tgz','.exe','.dll','.so','.class','.jar','.pyc','.wasm','.woff','.woff2','.ttf','.otf','.eot','.sqlite','.db','.bin','.apk','.aab'])
 const FileTypeIcon = ({ name, mimeType = '', size = 14 }) => {
   const kind = mediaKindForFile(name, mimeType)
   const ext = extensionOf(name)
@@ -240,7 +240,7 @@ const ProjectFolder = registerPlugin('ProjectFolder')
 const OpenFileBridge = registerPlugin('OpenFileBridge')
 const GitBridge = registerPlugin('GitBridge')
 const GitHubAuth = registerPlugin('GitHubAuth')
-const KeyboardBridge = registerPlugin('KeyboardBridge')
+const ZipExtraction = registerPlugin('ZipExtraction')
 const safeStorage = { get(key, fallback) { try { return JSON.parse(localStorage.getItem(key) || JSON.stringify(fallback)) } catch { return fallback } }, set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)) } catch {} } }
 const escapeRegExp = (value = '') => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
@@ -387,6 +387,13 @@ const HyeEditorCore = () => {
   showCodingKeyboardRef.current = showCodingKeyboard
   const [keyboardMode, setKeyboardMode] = useState('abc')
   const [keyboardShift, setKeyboardShift] = useState(false)
+  const [ctrlPaletteOpen, setCtrlPaletteOpen] = useState(false)
+  const [selectionMode, setSelectionMode] = useState(false)
+  const [zipTarget, setZipTarget] = useState(null)
+  const [zipExtractBusy, setZipExtractBusy] = useState(false)
+  const [zipExtractProgress, setZipExtractProgress] = useState({ entriesProcessed: 0, filesExtracted: 0, bytesExtracted: 0, currentEntry: '' })
+  const [zipExtractError, setZipExtractError] = useState('')
+  const [zipExtractedPath, setZipExtractedPath] = useState('')
   const [svgPreview, setSvgPreview] = useState(false)
   const [dropTargetId, setDropTargetId] = useState(null)
   const [clipboardItems, setClipboardItems] = useState([])
@@ -425,17 +432,16 @@ const HyeEditorCore = () => {
   const debugEntriesRef = useRef([])
 
 
-  // The custom editor owns a normal frontend textarea. When Hyecode's own
-  // coding keyboard is visible, make only that input read-only; editor commands
-  // still update its document through the component API.
-  const syncEditorInputMode = customKeyboardEnabled => {
-    const enabled = Boolean(customKeyboardEnabled)
-    const editor = editorRef.current
-    editor?.updateOptions?.({ domReadOnly: enabled })
-    const input = editor?.getDomNode?.()?.querySelector?.('textarea.inputarea')
+  // Keep the editor as a normal frontend textarea. The custom keyboard only
+  // changes inputMode, following the proven Lab.jsx pattern. Select mode can
+  // temporarily make the textarea read-only so touch selection never opens an IME.
+  const syncEditorInputMode = (customKeyboardEnabled, selectionModeEnabled = selectionMode) => {
+    const inputMode = customKeyboardEnabled ? 'none' : 'text'
+    editorRef.current?.updateOptions?.({ inputMode })
+    const input = editorRef.current?.getDomNode?.()?.querySelector?.('textarea.inputarea')
     if (!input) return
-    input.readOnly = enabled
-    input.setAttribute('inputmode', enabled ? 'none' : 'text')
+    input.readOnly = Boolean(selectionModeEnabled)
+    input.setAttribute('inputmode', inputMode)
     input.setAttribute('enterkeyhint', 'enter')
     input.setAttribute('autocomplete', 'off')
     input.setAttribute('autocorrect', 'off')
@@ -444,8 +450,9 @@ const HyeEditorCore = () => {
 
   const setCodingKeyboardVisible = visible => {
     showCodingKeyboardRef.current = visible
-    syncEditorInputMode(visible)
+    syncEditorInputMode(visible, selectionMode)
     setShowCodingKeyboard(visible)
+    if (!visible) setCtrlPaletteOpen(false)
   }
 
   const toggleCodingKeyboard = () => {
@@ -515,17 +522,14 @@ const HyeEditorCore = () => {
   }, [])
   useEffect(() => { safeStorage.set('hye_word_wrap', wordWrap) }, [wordWrap])
   useEffect(() => {
-    const editor = editorRef.current
-    syncEditorInputMode(showCodingKeyboard)
-    // Do not blur/refocus the editor here: that races Android's IME and can reopen Gboard.
-    // Hide the native IME only after inputmode=none is applied to the editor textarea.
-    if (showCodingKeyboard && Capacitor.isNativePlatform()) {
-      KeyboardBridge.hide().catch(() => {})
-    } else if (!showCodingKeyboard && Capacitor.isNativePlatform() && editor?.hasTextFocus?.()) {
-      // The custom panel has been removed by this render; restore Android's keyboard.
-      KeyboardBridge.show().catch(() => {})
-    }
-  }, [showCodingKeyboard, activeId])
+    syncEditorInputMode(showCodingKeyboard, selectionMode)
+    const input = editorRef.current?.getDomNode?.()?.querySelector?.('textarea.inputarea')
+    if (!input) return
+    // inputMode is applied before focus is restored. Select mode makes only the
+    // editor textarea read-only; its Replace field can still use the active keyboard.
+    input.blur()
+    requestAnimationFrame(() => input.focus({ preventScroll: true }))
+  }, [showCodingKeyboard, selectionMode, activeId])
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return
     let active = true
@@ -607,7 +611,6 @@ const HyeEditorCore = () => {
   const handleEditorFocus = () => {
     // Set the mode before Android decides whether to open the system IME.
     syncEditorInputMode(showCodingKeyboardRef.current)
-    if (showCodingKeyboardRef.current && Capacitor.isNativePlatform()) KeyboardBridge.hide().catch(() => {})
     setIsTyping(true)
   }
   const handleEditorBlur = () => setIsTyping(false)
@@ -910,24 +913,196 @@ const HyeEditorCore = () => {
       : { startLineNumber: position.lineNumber, endLineNumber: position.lineNumber, startColumn: position.column, endColumn: position.column }
     editor.executeEdits('hyecode-keyboard-suggestion', [{ range, text: insertValue, forceMoveMarkers: true }])
     editor.focus()
-    if (showCodingKeyboardRef.current && Capacitor.isNativePlatform()) KeyboardBridge.hide().catch(() => {})
+  }
+  const getKeyboardAuxInput = () => {
+    const target = document.activeElement
+    return target instanceof HTMLInputElement && target.closest('.hye-selection-replace, .hye-editor-find-panel, .hye-editor-goto-line') ? target : null
+  }
+  const dispatchAuxInput = (target, nextValue, cursor) => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+    if (setter) setter.call(target, nextValue)
+    else target.value = nextValue
+    target.dispatchEvent(new Event('input', { bubbles: true }))
+    requestAnimationFrame(() => { target.focus({ preventScroll: true }); target.setSelectionRange(cursor, cursor) })
   }
   const insertEditorText = (text, pair = false) => {
+    const auxiliaryInput = getKeyboardAuxInput()
+    const value = String(text)
+    const closing = ({'(':')','[':']','{':'}','<':'>','"':'"',"'":"'",'`':'`'})[value]
+    const insert = pair && closing ? value + closing : value
+    if (auxiliaryInput) {
+      if (value === '\n') { auxiliaryInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return }
+      const start = auxiliaryInput.selectionStart ?? auxiliaryInput.value.length
+      const end = auxiliaryInput.selectionEnd ?? start
+      const next = auxiliaryInput.value.slice(0, start) + insert + auxiliaryInput.value.slice(end)
+      const cursor = start + insert.length - (pair && closing ? closing.length : 0)
+      dispatchAuxInput(auxiliaryInput, next, cursor)
+      return
+    }
     const editor = editorRef.current
     const model = editor?.getModel()
     if (!editor || !model) return
     const selection = editor.getSelection()
-    const value = String(text)
-    const closing = ({'(':')','[':']','{':'}','<':'>','"':'"',"'":"'",'`':'`'})[value]
-    const insert = pair && closing ? value + closing : value
     editor.executeEdits('hyecode-coding-keyboard', [{ range: selection, text: insert, forceMoveMarkers: true }])
     if (pair && closing && selection.isEmpty()) {
       const position = editor.getPosition()
       editor.setPosition({ lineNumber: position.lineNumber, column: Math.max(1, position.column - closing.length) })
     }
     editor.focus()
-    if (showCodingKeyboardRef.current && Capacitor.isNativePlatform()) KeyboardBridge.hide().catch(() => {})
   }
+  const deleteKeyboardInputOrEditor = () => {
+    const auxiliaryInput = getKeyboardAuxInput()
+    if (auxiliaryInput) {
+      const start = auxiliaryInput.selectionStart ?? 0
+      const end = auxiliaryInput.selectionEnd ?? start
+      const from = start === end ? Math.max(0, start - 1) : start
+      dispatchAuxInput(auxiliaryInput, auxiliaryInput.value.slice(0, from) + auxiliaryInput.value.slice(end), from)
+      return
+    }
+    editorRef.current?.trigger('keyboard', 'deleteLeft', null)
+  }
+  const moveKeyboardInputOrEditor = direction => {
+    const auxiliaryInput = getKeyboardAuxInput()
+    if (auxiliaryInput) {
+      const current = auxiliaryInput.selectionStart ?? 0
+      const next = Math.max(0, Math.min(auxiliaryInput.value.length, current + direction))
+      auxiliaryInput.focus({ preventScroll: true })
+      auxiliaryInput.setSelectionRange(next, next)
+      return
+    }
+    editorRef.current?.trigger('keyboard', direction < 0 ? 'cursorLeft' : 'cursorRight', null)
+  }
+  const handleSelectionAction = async (action, selectedText) => {
+    if (action === 'copy' || action === 'cut') await storeInternalClipboard(selectedText, action)
+  }
+
+  const runCtrlShortcut = key => {
+    setCtrlPaletteOpen(false)
+    const editor = editorRef.current
+    switch (key) {
+      case 'A': editor?.trigger('custom-keyboard', 'editor.action.selectAll', null); break
+      case 'C': copyCurrentSelection(false); break
+      case 'V': pasteInternalClipboard(); break
+      case 'X': copyCurrentSelection(true); break
+      case 'Z': editor?.trigger('custom-keyboard', 'undo', null); break
+      case 'Y': editor?.trigger('custom-keyboard', 'redo', null); break
+      case 'F': editor?.trigger('custom-keyboard', 'editor.action.startFind', null); break
+      case 'H': editor?.trigger('custom-keyboard', 'editor.action.startReplace', null); break
+      case 'S': saveDirtyFiles(); break
+      case 'D': editor?.trigger('custom-keyboard', 'editor.action.addSelectionToNextFindMatch', null); break
+      case '/': editor?.trigger('custom-keyboard', 'editor.action.commentLine', null); break
+      case 'SPACE': editor?.trigger('custom-keyboard', 'editor.action.triggerSuggest', null); break
+      case 'G': setKeyboardMode('numbers'); editor?.trigger('custom-keyboard', 'editor.action.goToLine', null); break
+      case 'P': setPaletteQuery(''); setActiveOverlay('palette'); break
+      case 'SHIFT+P': setPaletteQuery(''); setActiveOverlay('palette'); break
+      case 'SHIFT+F': setCodingKeyboardVisible(false); setGlobalSearch(''); setGlobalReplace(''); setActiveOverlay('search'); break
+      default: break
+    }
+  }
+
+  const openZipExtraction = item => {
+    setZipTarget(item)
+    setZipExtractError('')
+    setZipExtractProgress({ entriesProcessed: 0, filesExtracted: 0, bytesExtracted: 0, currentEntry: '' })
+    setActiveOverlay('zipExtract')
+  }
+
+  const extractZipArchive = async destinationMode => {
+    const item = zipTarget
+    if (!item) return
+    const archivePath = item.path && !String(item.path).startsWith('temporary://') ? normalizeWorkspacePath(item.path) : ''
+    const archiveUri = item.externalUri || ''
+    const archiveName = String(item.name || 'archive').replace(/\.(?:tar\.gz|tgz|7z|rar|tar|gz|zip)$/i, '') || 'extracted'
+    let parent = archivePath ? archivePath.substring(0, archivePath.lastIndexOf('/')) : workspacePath
+    if (!parent && destinationMode !== 'choose' && Capacitor.isNativePlatform()) {
+      try {
+        const picked = await ProjectFolder.pickFolder()
+        if (!picked?.path) return
+        parent = normalizeWorkspacePath(picked.path)
+      } catch (error) {
+        if (!/cancel|canceled|cancelled/i.test(String(error?.message || error))) setZipExtractError(error?.message || 'Could not choose the extraction folder.')
+        return
+      }
+    }
+    let destinationPath = destinationMode === 'new-folder' ? `${parent}/${archiveName}` : parent
+    if (destinationMode === 'choose') {
+      try {
+        const picked = await ProjectFolder.pickFolder()
+        if (!picked?.path) return
+        destinationPath = normalizeWorkspacePath(picked.path)
+      } catch (error) {
+        if (!/cancel|canceled|cancelled/i.test(String(error?.message || error))) setZipExtractError(error?.message || 'Could not choose the extraction folder.')
+        return
+      }
+    }
+    if (!destinationPath) {
+      setZipExtractError('Open a project folder or choose an extraction destination first.')
+      return
+    }
+    setZipExtractBusy(true)
+    setZipExtractError('')
+    setZipExtractProgress({ entriesProcessed: 0, filesExtracted: 0, bytesExtracted: 0, currentEntry: '' })
+    let progressHandle = null
+    const browserCreatedPaths = []
+    try {
+      if (Capacitor.isNativePlatform()) {
+        try { progressHandle = await ZipExtraction.addListener('extractProgress', event => setZipExtractProgress(event || {})) } catch {}
+        const result = await ZipExtraction.extractArchive({ archivePath, archiveUri, archiveName: item.name || 'archive', destinationPath, mustBeNew: destinationMode === 'new-folder' })
+        const extracted = result?.destinationPath || destinationPath
+        setZipExtractedPath(extracted)
+        setStatus(`Extracted ${result?.filesExtracted || 0} files to ${extracted}`)
+        setActiveOverlay('zipExtracted')
+      } else {
+        if (!archivePath) throw new Error('Browser extraction requires an archive file in the current workspace.')
+        if (!String(item.name || '').toLowerCase().endsWith('.zip')) throw new Error('7z, RAR, GZ and TAR extraction is available in the Android app only.')
+        if (destinationMode === 'new-folder') {
+          try { await Filesystem.stat(workspacePathOptions(destinationPath)); throw new Error('The destination folder already exists. Choose another name; nothing was extracted.') }
+          catch (error) { if (/already exists/.test(String(error?.message || error))) throw error }
+        }
+        const raw = await Filesystem.readFile(workspacePathOptions(archivePath))
+        const zip = await JSZip.loadAsync(raw.data, { base64: true, checkCRC32: true })
+        const allEntries = Object.values(zip.files)
+        if (allEntries.length > 20000) throw new Error('This archive contains too many entries (limit: 20,000).')
+        const entries = allEntries.filter(entry => !entry.dir)
+        for (const entry of allEntries) {
+          const clean = entry.name.replace(/\\/g, '/')
+          if (!clean || clean.startsWith('/') || /^[A-Za-z]:/.test(clean) || clean.includes('\0') || clean.split('/').includes('..')) throw new Error('The archive contains an unsafe path and was rejected.')
+        }
+        let count = 0
+        let totalBytes = 0
+        for (const entry of entries) {
+          const relative = entry.name.replace(/\\/g, '/')
+          const path = `${destinationPath}/${relative}`.replace(/\/{2,}/g, '/')
+          try { await Filesystem.stat(workspacePathOptions(path)); throw new Error(`A file already exists at ${relative}. Nothing was overwritten.`) } catch (error) { if (/Nothing was overwritten/.test(String(error?.message || error))) throw error }
+          const bytes = await entry.async('uint8array')
+          if (bytes.length > 256 * 1024 * 1024) throw new Error(`Archive entry ${relative} exceeds the 256 MB safety limit.`)
+          totalBytes += bytes.length
+          if (totalBytes > 1024 * 1024 * 1024) throw new Error('The extracted data exceeds the 1 GB safety limit.')
+          const base64 = await bytesToBase64(bytes)
+          await Filesystem.writeFile({ ...workspacePathOptions(path), data: base64, recursive: true })
+          browserCreatedPaths.push(path)
+          count++
+          setZipExtractProgress({ entriesProcessed: count, filesExtracted: count, bytesExtracted: totalBytes, currentEntry: relative })
+        }
+        setZipExtractedPath(destinationPath)
+        setStatus(`Extracted ${count} files to ${destinationPath}`)
+        setActiveOverlay('zipExtracted')
+      }
+    } catch (error) {
+      if (!Capacitor.isNativePlatform()) { for (const path of browserCreatedPaths.reverse()) { try { await Filesystem.deleteFile(workspacePathOptions(path)) } catch {} } }
+      setZipExtractError(error?.message || 'ZIP extraction failed.')
+    } finally {
+      progressHandle?.remove?.()
+      setZipExtractBusy(false)
+    }
+  }
+
+  const openExtractedProject = async () => {
+    if (!zipExtractedPath) return
+    setActiveOverlay(null)
+    await loadWorkspace(zipExtractedPath)
+  }
+
   const openWorkspaceFile = async item => {
     if (!item || item.type !== 'file') return
     if (item.unreadable) { setStatus(`Cannot read ${item.name}. Check its storage access and try reopening the project.`); return }
@@ -2333,7 +2508,7 @@ const HyeEditorCore = () => {
           <div style={{ fontSize: 11, color: '#555', marginTop: 16 }}>{status}</div>
         </div>
 
-        {activeOverlay === 'project' && <div className="overlay center-modal" onClick={() => setActiveOverlay(null)}><div className="modal-content" onClick={event => event.stopPropagation()}><div className="modal-header"><h3>Open Project</h3><X size={18} onClick={() => setActiveOverlay(null)} /></div><div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}><input value={projectInput} onChange={event => setProjectInput(event.target.value)} placeholder="Project folder path" /><button className="btn-main" onClick={() => loadWorkspace(projectInput)}>Open Path</button><div className="project-open-actions"><button className="pill" onClick={pickProjectFolder}><FolderOpen size={14}/> Open Folder</button><button className="pill" onClick={() => setActiveOverlay('github')}><GitHubMark size={14}/> Git / GitHub</button></div>{projectHistory.map(path => <button className="pill" key={path} onClick={() => { setProjectInput(path); loadWorkspace(path) }}><Clock size={13} /> {path}</button>)}</div></div></div>}
+      {activeOverlay === 'project' && <div className="overlay center-modal" onClick={() => setActiveOverlay(null)}><div className="modal-content" onClick={event => event.stopPropagation()}><div className="modal-header"><h3>Open Project</h3><X size={18} onClick={() => setActiveOverlay(null)} /></div><div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}><input value={projectInput} onChange={event => setProjectInput(event.target.value)} placeholder="Project folder path" /><button className="btn-main" onClick={() => loadWorkspace(projectInput)}>Open Path</button><div className="project-open-actions"><button className="pill" onClick={pickProjectFolder}><FolderOpen size={14}/> Open Folder</button><button className="pill" onClick={() => setActiveOverlay('github')}><GitHubMark size={14}/> Git / GitHub</button></div>{projectHistory.map(path => <button className="pill" key={path} onClick={() => { setProjectInput(path); loadWorkspace(path) }}><Clock size={13} /> {path}</button>)}</div></div></div>}
         {activeOverlay === 'console' && <DebugConsolePanel entries={filteredEntries} allEntries={debugEntries} counts={counts} filter={consoleFilter} setFilter={setConsoleFilter} search={consoleSearch} setSearch={setConsoleSearch} input={consoleInput} setInput={setConsoleInput} onSubmit={sendConsoleCommand} onClear={clearConsole} busy={consoleBusy} preserve={preserveConsole} setPreserve={setPreserveConsole} tab={debugTab} setTab={setDebugTab} expanded={expandedEntryIds} setExpanded={setExpandedEntryIds} onClose={() => setActiveOverlay(null)} running={previewRunning} setStatus={setStatus} />}
         {showPermissionNotice && <div className="overlay center-modal" style={{ zIndex: 5000, background: 'rgba(0,0,0,.82)' }}><div className="modal-content" style={{ width: 'min(92vw, 460px)', border: '1px solid #3a3d43' }}><div className="modal-header"><h3>Allow storage access</h3><span style={{ color: '#8b949e', fontSize: 10 }}>FIRST-TIME SETUP</span></div><div style={{ padding: 18, color: '#c4c8ce', fontSize: 12, lineHeight: 1.7 }}><div style={{ display: 'flex', justifyContent: 'center', marginBottom: 14, color: '#8cc8ff' }}><FolderOpen size={34}/></div><p style={{ marginTop: 0 }}>Hyecode needs Android file-management access to open, create, edit, rename and save project files in shared storage.</p><p style={{ color: '#8b949e' }}>On Android 11 and newer, allow <strong>All files access</strong> in the system prompt. If you skipped it, open Settings → Apps → Hyecode → Special app access → All files access and enable it. Android may label storage permissions differently on older versions.</p><p style={{ color: '#e3b341', fontSize: 11 }}>Android controls this permission. Project operations may fail until access is enabled.</p><button className="btn-main" style={{ width: '100%', justifyContent: 'center', marginTop: 8 }} onClick={closePermissionNotice}>Continue</button></div></div></div>}
         {!showPermissionNotice && recoveryAvailable && <div className="overlay center-modal" style={{ zIndex: 4900 }}><div className="modal-content" style={{ width: 'min(92vw, 460px)' }}><div className="modal-header"><h3>Recover unsaved work?</h3><X size={18} onClick={() => { setRecoveryAvailable(false); recoverySnapshotRef.current = null; safeStorage.set('hye_recovery', null); clearWorkspaceRecovery().catch(() => {}) }}/></div><div style={{ padding: 16, color: '#aaa', fontSize: 12, lineHeight: 1.6 }}>A local recovery snapshot with unsaved edits was found on this device. Restore it into the editor, review the files, and save them when ready.</div><div style={{ padding: 16, display: 'flex', gap: 8 }}><button className="btn-main" onClick={recoverWorkspace}>Recover session</button><button className="pill" onClick={() => { setRecoveryAvailable(false); recoverySnapshotRef.current = null; safeStorage.set('hye_recovery', null); clearWorkspaceRecovery().catch(() => {}) }}>Discard snapshot</button></div></div></div>}
@@ -2381,6 +2556,7 @@ const HyeEditorCore = () => {
         {activeFile?.temporary && <button className="pill" onClick={() => openTemporaryMove(activeFile)} title="Move or rename this temporary file"><Move size={14} /> Move / Rename</button>}
         {activeFile?.name.toLowerCase().endsWith('.svg') && <button className={`pill ${svgPreview ? 'active' : ''}`} onClick={() => setSvgPreview(value => !value)}><Eye size={14} /> {svgPreview ? 'SVG Source' : 'SVG Preview'}</button>}
         <div className={`pill ${wordWrap ? 'active' : ''}`} role="button" tabIndex={0} aria-pressed={wordWrap} onClick={() => setWordWrap(value => !value)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setWordWrap(value => !value) } }} title="Toggle wrapping of long code lines">Word Wrap: {wordWrap ? 'On' : 'Off'}</div>
+        <button className={`pill ${selectionMode ? 'active' : ''}`} onClick={() => setSelectionMode(value => !value)} title="Enable controlled code selection and contextual actions"><span style={{fontWeight:800}}>↖</span> Select</button>
         <div className="pill" onClick={saveDirtyFiles} title="Save files · Ctrl/Cmd+S"><Save size={14} /> Save</div>
         <div className="pill" onClick={() => editorRef.current?.trigger('hye', 'editor.action.marker.next', null)} title="Next problem"><ArrowDown size={14} /></div>
         <div className="pill" onClick={() => editorRef.current?.trigger('hye', 'editor.action.marker.prev', null)} title="Previous problem"><ArrowUp size={14} /></div>
@@ -2402,7 +2578,7 @@ const HyeEditorCore = () => {
         {activeFile ? (['image','audio','video','pdf','archive'].includes(activeFile.mediaKind || mediaKindForFile(activeFile.name)) ? (
           <div className="media-workspace">
             <div className="media-workspace-head"><span><FileTypeIcon name={activeFile.name} size={16}/> {activeFile.name}</span><small>{activeFile.temporary ? 'TEMPORARY WORKSPACE' : 'PROJECT FILE'} · {activeFile.mimeType || mimeForFile(activeFile.name)}</small></div>
-            {activeFile.mediaKind === 'archive' && <div className="media-unavailable">Archive browsing is not part of this update. The archive is recognized and kept as a binary file.</div>}
+            {activeFile.mediaKind === 'archive' ? <div className="media-unavailable"><p>Supported archives: ZIP, 7Z, RAR, TAR, GZ and TAR.GZ. The original archive will be kept.</p><button className="btn-main" onClick={() => openZipExtraction(activeFile)}><FileArchive size={14}/> Extract archive</button></div> : null}
             {!activeFile.mediaDataUrl && activeFile.mediaKind !== 'archive' && <div className="media-unavailable">Media preview is not loaded. Reopen this file from the explorer to load it.</div>}
             {activeFile.mediaDataUrl && (activeFile.mediaKind === 'image' || mediaKindForFile(activeFile.name) === 'image') && <div className="media-image-stage"><img src={activeFile.mediaDataUrl} alt={activeFile.name}/></div>}
             {activeFile.mediaDataUrl && (activeFile.mediaKind === 'audio' || mediaKindForFile(activeFile.name) === 'audio') && <div className="media-player-card"><Music2 size={42}/><strong>{activeFile.name}</strong><audio controls preload="metadata" src={activeFile.mediaDataUrl}/></div>}
@@ -2411,20 +2587,24 @@ const HyeEditorCore = () => {
           </div>
         ) : activeFile.name.toLowerCase().endsWith('.svg') && svgPreview ? (
           <div className="svg-preview-workspace"><div className="media-workspace-head"><span><FileImage size={16}/> {activeFile.name}</span><small>SVG LIVE PREVIEW</small></div><div className="svg-preview-stage"><img alt={activeFile.name} src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(activeFile.content || '')}`}/></div></div>
-        ) : <HyecodeEditor key={activeFile.id} path={getEditorPath(activeFile, workspacePath)} file={activeFile} files={files} language={languageForFile(activeFile.name)} value={activeFile.content} onChange={handleEditorChange} onMount={handleEditorMount} onUnmount={handleEditorUnmount} onOpenFile={handleEditorOpenFile} showMinimap={showMinimap} wordWrap={wordWrap} />
+        ) : <HyecodeEditor key={activeFile.id} path={getEditorPath(activeFile, workspacePath)} file={activeFile} files={files} language={languageForFile(activeFile.name)} value={activeFile.content} onChange={handleEditorChange} onMount={handleEditorMount} onUnmount={handleEditorUnmount} onOpenFile={handleEditorOpenFile} showMinimap={showMinimap} wordWrap={wordWrap} customKeyboardEnabled={showCodingKeyboard} selectionMode={selectionMode} onSelectionAction={handleSelectionAction} />
         ) : <div className="empty-state"><p>Select a file to start coding</p><button className="pill" onClick={() => setActiveOverlay('tree')}><FolderTree size={14}/> Open Explorer</button></div>}
       </div>
       {showCodingKeyboard && activeFile && !['image','audio','video','pdf','archive'].includes(activeFile.mediaKind || mediaKindForFile(activeFile.name)) && <div className="coding-keyboard" onPointerDownCapture={event => { if (event.target.closest("button")) event.preventDefault() }} onMouseDown={event => { if (event.target.closest("button")) event.preventDefault() }} onTouchStart={event => { if (event.target.closest("button")) event.preventDefault() }}>
         <div className="coding-keyboard-tools">
           <button title="Undo" onClick={() => editorRef.current?.trigger('keyboard','undo',null)}><Undo2 size={16}/></button><button title="Redo" onClick={() => editorRef.current?.trigger('keyboard','redo',null)}><Redo2 size={16}/></button>
           <button title="Copy selection to Hyecode Clipboard" onClick={() => copyCurrentSelection(false)}><Copy size={16}/></button><button title="Cut selection to Hyecode Clipboard" onClick={() => copyCurrentSelection(true)}><ScissorsFallback/></button><button title="Paste from Hyecode Clipboard" onClick={() => pasteInternalClipboard()}><ClipboardList size={16}/></button>
-          <button title="Move cursor left" onClick={() => editorRef.current?.trigger('keyboard','cursorLeft',null)}>←</button><button title="Move cursor up" onClick={() => editorRef.current?.trigger('keyboard','cursorUp',null)}>↑</button><button title="Move cursor down" onClick={() => editorRef.current?.trigger('keyboard','cursorDown',null)}>↓</button><button title="Move cursor right" onClick={() => editorRef.current?.trigger('keyboard','cursorRight',null)}>→</button><button title="Select all" onClick={() => editorRef.current?.trigger('keyboard','editor.action.selectAll',null)}>All</button><button title="Indent" onClick={() => editorRef.current?.trigger('keyboard','editor.action.indentLines',null)}>Tab</button><button title="Outdent" onClick={() => editorRef.current?.trigger('keyboard','editor.action.outdentLines',null)}>⇤</button>
+          <button className={ctrlPaletteOpen ? 'active' : ''} title="Show Ctrl shortcuts" aria-expanded={ctrlPaletteOpen} onClick={() => setCtrlPaletteOpen(value => !value)} style={{fontWeight:900}}>Ctrl</button>
+          <button title="Move cursor left" onClick={() => moveKeyboardInputOrEditor(-1)}>←</button><button title="Move cursor up" onClick={() => editorRef.current?.trigger('keyboard','cursorUp',null)}>↑</button><button title="Move cursor down" onClick={() => editorRef.current?.trigger('keyboard','cursorDown',null)}>↓</button><button title="Move cursor right" onClick={() => moveKeyboardInputOrEditor(1)}>→</button><button title="Select all" onClick={() => editorRef.current?.trigger('keyboard','editor.action.selectAll',null)}>All</button><button title="Indent" onClick={() => editorRef.current?.trigger('keyboard','editor.action.indentLines',null)}>Tab</button><button title="Outdent" onClick={() => editorRef.current?.trigger('keyboard','editor.action.outdentLines',null)}>⇤</button>
           <button className="keyboard-collapse-pill" onClick={() => setCodingKeyboardVisible(false)}><ChevronDown size={14}/> Close keyboard</button>
         </div>
+        {ctrlPaletteOpen && <div className="coding-ctrl-palette" aria-label="Ctrl shortcuts">
+          {[['A','Select all'],['C','Copy'],['V','Paste'],['X','Cut'],['Z','Undo'],['Y','Redo'],['F','Find'],['H','Replace'],['S','Save'],['D','Select next occurrence'],['/','Comment line'],['SPACE','Suggestions'],['G','Go to line'],['P','Commands'],['SHIFT+P','Command palette'],['SHIFT+F','Project search']].map(([key,label]) => <button key={key} title={`Ctrl+${key === 'SPACE' ? 'Space' : key}`} onClick={() => runCtrlShortcut(key)}><strong>{key === 'SPACE' ? '␠' : key === 'SHIFT+P' ? '⇧ P' : key}</strong><small>{label}</small></button>)}
+        </div>}
         <div className="coding-suggestions"><span className="suggestion-label">{languageForFile(activeFile.name).toUpperCase()}</span>{getKeyboardSuggestions(activeFile, editorRef.current).map((suggestion, index) => <button key={`${suggestion.label}-${index}`} title={suggestion.detail || suggestion.kind} onClick={() => insertKeyboardSuggestion(suggestion)}>{suggestion.label}</button>)}</div>
         <div className="coding-symbol-strip">{(keyboardMode === 'abc' ? ['{ }','( )','[ ]','< >',';','=','=>','==','&&','||','!','?',' :','"',"'",'_','+','-','*','/','%','//','/* */','@','#','$','\\','|','~'] : keyboardMode === 'numbers' ? ['1','2','3','4','5','6','7','8','9','0','@','#','$','%','&','-','/','(',')',':',';','!','?','"',"'",'\\'] : ['~','`','|','•','√','π','÷','×','¢','£','€','¥','^','°','=','{','}','[',']','\\','<','>']).map((symbol,index) => <button key={`${symbol}-${index}`} onClick={() => insertEditorText(symbol === '{ }' ? '{' : symbol === '( )' ? '(' : symbol === '[ ]' ? '[' : symbol === '< >' ? '<' : symbol === '/* */' ? '/**/' : symbol, ['{ }','( )','[ ]','< >'].includes(symbol))}>{symbol}</button>)}</div>
         {keyboardMode === 'abc' ? <>
-          {['QWERTYUIOP','ASDFGHJKL','⇧ZXCVBNM⌫'].map((row,index) => <div className={`coding-key-row row-${index+1}`} key={row}>{Array.from(row).map(char => <button key={char} className={`coding-letter-key ${char === '⇧' || char === '⌫' ? 'special' : ''}`} onClick={() => { if (longPressRef.current === char) { longPressRef.current = null; return } if (char === '⇧') { setKeyboardShift(value => !value); return } if (char === '⌫') { editorRef.current?.trigger('keyboard','deleteLeft',null); return } insertEditorText(keyboardShift ? char : char.toLowerCase()) }} onContextMenu={event => { event.preventDefault(); const numbers = {Q:'1',W:'2',E:'3',R:'4',T:'5',Y:'6',U:'7',I:'8',O:'9',P:'0',A:'@',S:'#',D:'$',F:'%',G:'&',H:'-',J:'+',K:'(',L:')'}; if (numbers[char]) insertEditorText(numbers[char]) }} onPointerDown={event => { if (char.length === 1 && char !== '⇧' && char !== '⌫') { const numbers = {Q:'1',W:'2',E:'3',R:'4',T:'5',Y:'6',U:'7',I:'8',O:'9',P:'0',A:'@',S:'#',D:'$',F:'%',G:'&',H:'-',J:'+',K:'(',L:')'}; longPressRef.current = null; const timer = window.setTimeout(() => { longPressRef.current = char; if (numbers[char]) insertEditorText(numbers[char]); }, 480); event.currentTarget.dataset.longTimer = String(timer) } }} onPointerUp={event => { if (event.currentTarget.dataset.longTimer) { clearTimeout(Number(event.currentTarget.dataset.longTimer)); delete event.currentTarget.dataset.longTimer } }} onPointerLeave={event => { if (event.currentTarget.dataset.longTimer) { clearTimeout(Number(event.currentTarget.dataset.longTimer)); delete event.currentTarget.dataset.longTimer } }}>{char === '⇧' || char === '⌫' ? char : <><small>{({'Q':'1','W':'2','E':'3','R':'4','T':'5','Y':'6','U':'7','I':'8','O':'9','P':'0'})[char] || ''}</small>{keyboardShift ? char : char.toLowerCase()}</>}</button>)}</div>)}
+          {['QWERTYUIOP','ASDFGHJKL','⇧ZXCVBNM⌫'].map((row,index) => <div className={`coding-key-row row-${index+1}`} key={row}>{Array.from(row).map(char => <button key={char} className={`coding-letter-key ${char === '⇧' || char === '⌫' ? 'special' : ''}`} onClick={() => { if (longPressRef.current === char) { longPressRef.current = null; return } if (char === '⇧') { setKeyboardShift(value => !value); return } if (char === '⌫') { deleteKeyboardInputOrEditor(); return } insertEditorText(keyboardShift ? char : char.toLowerCase()) }} onContextMenu={event => { event.preventDefault(); const numbers = {Q:'1',W:'2',E:'3',R:'4',T:'5',Y:'6',U:'7',I:'8',O:'9',P:'0',A:'@',S:'#',D:'$',F:'%',G:'&',H:'-',J:'+',K:'(',L:')'}; if (numbers[char]) insertEditorText(numbers[char]) }} onPointerDown={event => { if (char.length === 1 && char !== '⇧' && char !== '⌫') { const numbers = {Q:'1',W:'2',E:'3',R:'4',T:'5',Y:'6',U:'7',I:'8',O:'9',P:'0',A:'@',S:'#',D:'$',F:'%',G:'&',H:'-',J:'+',K:'(',L:')'}; longPressRef.current = null; const timer = window.setTimeout(() => { longPressRef.current = char; if (numbers[char]) insertEditorText(numbers[char]); }, 480); event.currentTarget.dataset.longTimer = String(timer) } }} onPointerUp={event => { if (event.currentTarget.dataset.longTimer) { clearTimeout(Number(event.currentTarget.dataset.longTimer)); delete event.currentTarget.dataset.longTimer } }} onPointerLeave={event => { if (event.currentTarget.dataset.longTimer) { clearTimeout(Number(event.currentTarget.dataset.longTimer)); delete event.currentTarget.dataset.longTimer } }}>{char === '⇧' || char === '⌫' ? char : <><small>{({'Q':'1','W':'2','E':'3','R':'4','T':'5','Y':'6','U':'7','I':'8','O':'9','P':'0'})[char] || ''}</small>{keyboardShift ? char : char.toLowerCase()}</>}</button>)}</div>)}
           <div className="coding-key-row coding-bottom-row"><button className="special" onClick={() => setKeyboardMode('numbers')}>?123</button><button className="special" onClick={() => setKeyboardMode('symbols')}>{'=<'}</button><button onClick={() => insertEditorText(',')}>,</button><button className="space-key" onClick={() => insertEditorText(' ')}>English · space</button><button onClick={() => insertEditorText('.')}>.</button><button className="enter-key" onClick={() => insertEditorText('\n')}>↵</button></div>
         </> : <>
           <div className="coding-key-row coding-number-row">{'1234567890'.split('').map(key => <button key={key} onClick={() => insertEditorText(key)}>{key}</button>)}</div>
@@ -2494,6 +2674,8 @@ const HyeEditorCore = () => {
 
       {activeOverlay === 'problems' && <div className="overlay" style={{ zIndex: 2700, alignItems: 'flex-end', justifyContent: 'center' }} onClick={() => setActiveOverlay(null)}><section onClick={event => event.stopPropagation()} style={{ width: '100%', maxHeight: '82dvh', minHeight: 300, display: 'flex', flexDirection: 'column', background: '#090a0c', color: '#d4d4d4', border: '1px solid #292d33', borderRadius: '16px 16px 0 0', overflow: 'hidden', boxShadow: '0 -18px 60px rgba(0,0,0,.55)' }}><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '13px 15px', borderBottom: '1px solid #25282e' }}><div style={{ display: 'flex', alignItems: 'center', gap: 9 }}><ProblemsNavIcon size={20}/><div><strong style={{ fontSize: 13 }}>PROBLEMS</strong></div></div><button style={iconButtonStyle} onClick={() => setActiveOverlay(null)}><X size={16}/></button></div><div style={{ flex: 1, overflowY: 'auto' }}>{visibleProblems.map(problem => <button key={problem.id} disabled={!problem.fileId} onClick={() => navigateToProblem(problem)} style={{ width: '100%', textAlign: 'left', display: 'flex', gap: 10, alignItems: 'flex-start', padding: '11px 14px', border: 0, borderBottom: '1px solid #1a1d22', background: 'transparent', color: '#d5d9df', cursor: problem.fileId ? 'pointer' : 'default', opacity: problem.fileId ? 1 : .72 }}><span style={{ color: problem.severity === 'error' ? '#ff6b6b' : '#e3b341', fontSize: 10, fontWeight: 700, width: 47, flexShrink: 0 }}>{problem.severity.toUpperCase()}</span><span style={{ flex: 1, minWidth: 0 }}><span style={{ display: 'block', fontSize: 12, overflowWrap: 'anywhere' }}>{problem.message}</span><span style={{ display: 'block', fontSize: 10, color: '#aab7c8', marginTop: 5, overflowWrap: 'anywhere' }}><FileTypeIcon name={problem.fileName} size={11}/> {problem.filePath || problem.fileName} · line {problem.line}, column {problem.column}</span><span style={{ display: 'block', fontSize: 9, color: problem.fileId ? '#58a6ff' : '#777', marginTop: 4 }}>{problem.fileId ? 'Tap to open at this position' : `${problem.source} · source location unavailable`}</span></span><ChevronRight size={14} style={{ marginTop: 5, color: problem.fileId ? '#58a6ff' : '#555' }}/></button>)}{!visibleProblems.length && <div style={{ padding: 30, textAlign: 'center', color: '#7ee787', fontSize: 12 }}><CheckCircle2 size={22} style={{ display: 'block', margin: '0 auto 10px' }}/>No problems detected.</div>}</div></section></div>}
 
+      {activeOverlay === 'zipExtract' && <div className="overlay center-modal" style={{zIndex:3100}} onClick={() => !zipExtractBusy && setActiveOverlay(null)}><div className="modal-content" onClick={event => event.stopPropagation()} style={{width:'min(94vw,460px)',padding:16}}><div className="modal-header"><div><h3>Extract archive</h3><small style={{color:'#8b949e'}}>{zipTarget?.name || 'Archive'}</small></div><button className="icon-button" onClick={() => !zipExtractBusy && setActiveOverlay(null)} disabled={zipExtractBusy}><X size={17}/></button></div><p style={{fontSize:11,color:'#aab3c0',lineHeight:1.55}}>Choose where to extract the files. The original archive stays untouched. Existing files will never be silently overwritten.</p>{zipExtractBusy ? <div style={{padding:'12px 0'}}><strong style={{fontSize:12}}>Extracting…</strong><div style={{fontSize:10,color:'#9aa4b2',marginTop:6}}>{zipExtractProgress.filesExtracted || 0} files · {zipExtractProgress.currentEntry || 'Preparing archive'}</div><div style={{height:5,background:'#282e36',borderRadius:9,marginTop:10,overflow:'hidden'}}><div style={{height:'100%',width:'100%',background:'#58a6ff',animation:'hyeZipProgress 1.2s ease-in-out infinite alternate'}}/></div></div> : <div style={{display:'grid',gap:8}}><button className="pill" onClick={() => extractZipArchive('here')}><FolderOpen size={15}/> Extract here</button><button className="pill" onClick={() => extractZipArchive('new-folder')}><FolderPlus size={15}/> Extract into a new folder</button><button className="pill" onClick={() => extractZipArchive('choose')}><FolderTree size={15}/> Choose destination…</button></div>}{zipExtractError && <p style={{color:'#ff8178',fontSize:11,whiteSpace:'pre-wrap'}}>{zipExtractError}</p>}</div></div>}
+      {activeOverlay === 'zipExtracted' && <div className="overlay center-modal" style={{zIndex:3100}} onClick={() => setActiveOverlay(null)}><div className="modal-content" onClick={event => event.stopPropagation()} style={{width:'min(94vw,460px)',padding:16}}><div className="modal-header"><h3>Extraction complete</h3><button className="icon-button" onClick={() => setActiveOverlay(null)}><X size={17}/></button></div><p style={{fontSize:12,color:'#c5ceda'}}>Your files were extracted successfully. Would you like to open this folder as a Hyecode project?</p><div style={{fontSize:10,color:'#8b949e',overflowWrap:'anywhere',padding:'8px 0'}}>{zipExtractedPath}</div><div style={{display:'flex',gap:8}}><button className="btn-main" style={{flex:1}} onClick={openExtractedProject}><FolderOpen size={14}/> Open in Hyecode</button><button className="pill" onClick={() => setActiveOverlay(null)}>Later</button></div></div></div>}
       {activeOverlay === 'search' && <div className="overlay center-modal" style={{ zIndex: 2800 }} onClick={() => setActiveOverlay(null)}><div className="modal-content" onClick={event => event.stopPropagation()} style={{ width: 'min(94vw, 720px)', maxHeight: '88dvh', display: 'flex', flexDirection: 'column' }}><div className="modal-header"><h3>Search & Replace</h3><X size={18} onClick={() => setActiveOverlay(null)}/></div><div style={{ padding: 12, display: 'grid', gap: 8, borderBottom: '1px solid #292d33' }}><input value={globalSearch} onChange={event => setGlobalSearch(event.target.value)} placeholder="Find..." autoFocus/><input value={globalReplace} onChange={event => setGlobalReplace(event.target.value)} placeholder="Replace with..."/><div style={{ display: 'flex', gap: 8 }}><button className="btn-main" onClick={replaceAcrossProject} disabled={!globalSearch}>Replace all</button></div></div><div style={{ overflowY: 'auto', minHeight: 100, flex: 1 }}>{projectSearchResults.map(result => <button key={result.id} onClick={() => { openTab(result.fileId); setActiveOverlay(null); window.setTimeout(() => { editorRef.current?.setPosition({ lineNumber: result.line, column: result.column }); editorRef.current?.revealPositionInCenter({ lineNumber: result.line, column: result.column }); }, 100) }} style={{ width: '100%', textAlign: 'left', border: 0, borderBottom: '1px solid #222', background: 'transparent', color: '#ddd', padding: '9px 12px', cursor: 'pointer' }}><div style={{ fontSize: 10, color: '#aaa', marginBottom: 4 }}>{result.fileName}:{result.line}</div><div style={{ fontSize: 11, whiteSpace: 'pre-wrap' }}>{result.text}</div></button>)}</div></div></div>}
 
       {activeOverlay === 'palette' && <div className="overlay center-modal" style={{ zIndex: 2900 }} onClick={() => setActiveOverlay(null)}><div className="modal-content" onClick={event => event.stopPropagation()} style={{ width: 'min(92vw, 560px)', maxHeight: '75dvh', display: 'flex', flexDirection: 'column' }}><div style={{ display: 'flex', alignItems: 'center', gap: 9, padding: 12, borderBottom: '1px solid #292d33' }}><Command size={17}/><input autoFocus value={paletteQuery} onChange={event => setPaletteQuery(event.target.value)} placeholder="Type a command…" style={{ flex: 1 }}/><X size={16} onClick={() => setActiveOverlay(null)} style={{ cursor: 'pointer' }}/></div><div style={{ overflowY: 'auto' }}>{[{id:'save',label:'Save files'},{id:'search',label:'Search in project'},{id:'problems',label:'Open Problems panel'},{id:'console',label:'Open Console'},{id:'explorer',label:'Open Explorer'},{id:'preview',label:'Run HTML preview'},{id:'format',label:'Format active file'},{id:'newfile',label:'Create new file'},{id:'ai',label:'Open HYE Workspace'}].filter(command => command.label.toLowerCase().includes(paletteQuery.toLowerCase())).map(command => <button key={command.id} onClick={() => runPaletteCommand(command)} style={{ display: 'flex', justifyContent: 'space-between', padding: '12px 14px', border: 0, borderBottom: '1px solid #202329', background: 'transparent', color: '#ddd', cursor: 'pointer' }}><span style={{ fontSize: 12 }}>{command.label}</span></button>)}</div></div></div>}

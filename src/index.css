@@ -2165,3 +2165,19 @@ input, textarea, select {
 .hye-editor-shell .hye-editor-find-row.replace input { flex: 1 1 0; }
 .hye-editor-shell .hye-find-hit { background: rgba(194, 151, 52, .26); border-radius: 2px; }
 .hye-editor-shell .hye-find-active { background: rgba(220, 155, 26, .48); outline: 1px solid rgba(244, 190, 72, .75); }
+
+
+/* Custom keyboard Ctrl palette and controlled selection actions. */
+.hye-editor-shell .coding-ctrl-palette { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:5px; padding:7px 3px; border-bottom:1px solid #3a414a; }
+.hye-editor-shell .coding-ctrl-palette button { min-width:0; min-height:42px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; border:1px solid #414954; border-radius:8px; background:#292f38; color:#e6edf5; }
+.hye-editor-shell .coding-ctrl-palette button strong { font-size:13px; }
+.hye-editor-shell .coding-ctrl-palette button small { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#9eabb9; font-size:8px; }
+.hye-editor-shell .coding-keyboard-tools button.active { border-color:#70b7ff; background:#24476b; color:#fff; }
+.hye-editor-shell .hye-selection-actions,.hye-editor-shell .hye-selection-replace,.hye-editor-shell .hye-editor-goto-line { position:absolute; z-index:12; top:8px; right:10px; display:flex; align-items:center; gap:5px; max-width:calc(100% - 20px); padding:6px; border:1px solid #3b4654; border-radius:10px; background:#171d26; box-shadow:0 8px 24px rgba(0,0,0,.45); }
+.hye-editor-shell .hye-selection-actions button,.hye-editor-shell .hye-selection-replace button,.hye-editor-shell .hye-editor-goto-line button { min-height:28px; padding:4px 9px; border:1px solid #394553; border-radius:7px; background:#273241; color:#eaf1fa; font-size:10px; }
+.hye-editor-shell .hye-selection-replace { top:49px; }
+.hye-editor-shell .hye-selection-replace input,.hye-editor-shell .hye-editor-goto-line input { min-width:0; width:min(48vw,220px); height:30px; padding:4px 8px; border:1px solid #394553; border-radius:7px; background:#0b1017; color:#eaf1fa; font-size:11px; }
+.hye-editor-shell .hye-editor-goto-line { top:8px; }
+@keyframes hyeZipProgress { from { width:18%; } to { width:88%; } }
+
+.hye-editor-shell .hyecode-editor.selection-mode .hye-editor-input { user-select:text; -webkit-user-select:text; touch-action:pan-x pan-y; }
