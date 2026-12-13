@@ -97,6 +97,22 @@ public class OpenFileBridgePlugin extends Plugin {
             String mimeType = getContext().getContentResolver().getType(uri);
             if (mimeType == null || mimeType.trim().isEmpty()) mimeType = mimeFromName(name);
 
+            String lowerName = name.toLowerCase(Locale.ROOT);
+            String lowerMime = mimeType.toLowerCase(Locale.ROOT);
+            if (lowerName.endsWith(".zip") || lowerMime.contains("zip")) {
+                JSObject archive = new JSObject();
+                archive.put("available", true);
+                archive.put("kind", "file");
+                archive.put("name", name);
+                archive.put("uri", uri.toString());
+                archive.put("mimeType", mimeType);
+                // Keep the content URI so ZipExtraction can stream the archive directly;
+                // do not read an entire archive into a Base64 string in the WebView.
+                clearConsumedIntent();
+                call.resolve(archive);
+                return;
+            }
+
             byte[] bytes;
             try (InputStream input = getContext().getContentResolver().openInputStream(uri);
                  ByteArrayOutputStream output = new ByteArrayOutputStream()) {

@@ -31,8 +31,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ProjectFolderPlugin.class);
         registerPlugin(GitBridgePlugin.class);
         registerPlugin(GitHubAuthPlugin.class);
-        registerPlugin(KeyboardBridgePlugin.class);
         registerPlugin(OpenFileBridgePlugin.class);
+        registerPlugin(ZipExtractionPlugin.class);
         super.onCreate(savedInstanceState);
 
         // Let the Capacitor WebView start before showing Android's permission rationale.
