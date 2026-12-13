@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, Component } from 'react'
 import { Capacitor, registerPlugin } from '@capacitor/core'
-import Editor from '@monaco-editor/react'
+import HyecodeEditor from './HyecodeEditor.jsx'
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem'
 import JSZip from 'jszip'
 import {
@@ -15,7 +15,6 @@ import {
 import { templates } from './templates.js'
 import { syntaxHelp } from './syntaxHelp.js'
 import { terms } from './terms.js'
-import { registerHyecodeIntelliSense, getHyecodeModelUriPath } from './intellisense.js'
 import { getKeyboardSuggestions as getRankedKeyboardSuggestions } from './suggestionEngine.js'
 import GitCenter from './GitCenter.jsx'
 
@@ -104,6 +103,22 @@ const clearWorkspaceRecovery = async () => {
   return new Promise((resolve, reject) => { const tx = db.transaction('snapshots', 'readwrite'); tx.objectStore('snapshots').delete('latest'); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error || new Error('Recovery snapshot could not be cleared')) })
 }
 const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`
+const getEditorPath = (file, workspaceRoot = '') => {
+  const normalize = value => String(value || '').replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/\/$/, '')
+  const root = normalize(workspaceRoot)
+  const rawPath = String(file?.path || '')
+  const temporaryPath = rawPath.startsWith('temporary://')
+  const filePath = normalize(temporaryPath ? rawPath.slice('temporary://'.length) : rawPath)
+  const name = String(file?.name || filePath.split('/').pop() || 'untitled').replace(/[\\/]/g, '_')
+  let relative = ''
+  if (file?.temporary || temporaryPath) relative = `__temporary__/${String(file?.id || 'temp')}-${name}`
+  else if (root && filePath.startsWith(`${root}/`)) relative = filePath.slice(root.length + 1)
+  else if (filePath && !filePath.startsWith('/') && !/^file:/i.test(filePath)) relative = filePath
+  else if (file?.id) relative = `__external__/${String(file.id)}-${name}`
+  else relative = name
+  const encoded = relative.split('/').filter(Boolean).map(part => encodeURIComponent(part)).join('/')
+  return `file:///hyecode/${encoded || 'untitled'}`
+}
 
 // Android folder-picker and older saved workspace paths can arrive as /ProjectName
 // or ProjectName. Treat those as children of the primary shared-storage root.
@@ -398,10 +413,6 @@ const HyeEditorCore = () => {
   const [expandedEntryIds, setExpandedEntryIds] = useState(() => new Set())
 
   const editorRef = useRef(null)
-  const monacoRef = useRef(null)
-  const keyboardInputObserverRef = useRef(null)
-  const keyboardDomReadOnlyRef = useRef(null)
-  const intelliSenseRef = useRef(null)
   const filesRef = useRef(files)
   const workspaceScanGenerationRef = useRef(0)
   const scannedWorkspaceDirectoriesRef = useRef(new Set())
@@ -414,34 +425,21 @@ const HyeEditorCore = () => {
   const debugEntriesRef = useRef([])
 
 
-  // Keep Monaco's visual editor and document model active, but make Monaco's
-  // hidden DOM textarea read-only while Hyecode's own keyboard owns text input.
-  // `domReadOnly` blocks the Android IME without setting Monaco's editor readOnly
-  // option, so executeEdits and model edits from the custom keyboard still work.
+  // The custom editor owns a normal frontend textarea. When Hyecode's own
+  // coding keyboard is visible, make only that input read-only; editor commands
+  // still update its document through the component API.
   const syncEditorInputMode = customKeyboardEnabled => {
     const enabled = Boolean(customKeyboardEnabled)
     const editor = editorRef.current
-    // Avoid repeatedly reconfiguring Monaco when its DOM observer fires. The
-    // textarea attributes below are still reapplied if Monaco recreates it.
-    if (editor?.updateOptions && keyboardDomReadOnlyRef.current !== enabled) {
-      editor.updateOptions({ domReadOnly: enabled })
-      keyboardDomReadOnlyRef.current = enabled
-    }
-    const root = editor?.getDomNode?.()
-    const input = root?.querySelector?.('textarea.inputarea')
+    editor?.updateOptions?.({ domReadOnly: enabled })
+    const input = editor?.getDomNode?.()?.querySelector?.('textarea.inputarea')
     if (!input) return
-    if (input.readOnly !== enabled) input.readOnly = enabled
-    if (enabled && input.getAttribute('readonly') !== 'readonly') input.setAttribute('readonly', 'readonly')
-    else if (!enabled && input.hasAttribute('readonly')) input.removeAttribute('readonly')
-    const attributes = {
-      inputmode: enabled ? 'none' : 'text',
-      enterkeyhint: 'enter',
-      autocomplete: 'off',
-      autocorrect: 'off',
-      autocapitalize: 'off',
-    }
-    for (const [name, value] of Object.entries(attributes)) if (input.getAttribute(name) !== value) input.setAttribute(name, value)
-    if (input.hasAttribute('virtualkeyboardpolicy')) input.removeAttribute('virtualkeyboardpolicy')
+    input.readOnly = enabled
+    input.setAttribute('inputmode', enabled ? 'none' : 'text')
+    input.setAttribute('enterkeyhint', 'enter')
+    input.setAttribute('autocomplete', 'off')
+    input.setAttribute('autocorrect', 'off')
+    input.setAttribute('autocapitalize', 'off')
   }
 
   const setCodingKeyboardVisible = visible => {
@@ -515,17 +513,12 @@ const HyeEditorCore = () => {
     readClipboardEntries().then(entries => { if (active) setClipboardItems(entries) }).catch(error => { if (active) setClipboardError(error.message || 'Clipboard history unavailable') })
     return () => { active = false }
   }, [])
-  useEffect(() => {
-    if (!monacoRef.current || !intelliSenseRef.current) return
-    intelliSenseRef.current.syncWorkspaceModels()
-  }, [files, activeId])
   useEffect(() => { safeStorage.set('hye_word_wrap', wordWrap) }, [wordWrap])
-  useEffect(() => () => { keyboardInputObserverRef.current?.disconnect?.(); keyboardInputObserverRef.current = null }, [])
   useEffect(() => {
     const editor = editorRef.current
     syncEditorInputMode(showCodingKeyboard)
-    // Do not blur/refocus Monaco here: that races Android's IME and can reopen Gboard.
-    // Hide the native IME only after inputmode=none is applied to Monaco's textarea.
+    // Do not blur/refocus the editor here: that races Android's IME and can reopen Gboard.
+    // Hide the native IME only after inputmode=none is applied to the editor textarea.
     if (showCodingKeyboard && Capacitor.isNativePlatform()) {
       KeyboardBridge.hide().catch(() => {})
     } else if (!showCodingKeyboard && Capacitor.isNativePlatform() && editor?.hasTextFocus?.()) {
@@ -859,7 +852,7 @@ const HyeEditorCore = () => {
     setStatus(`Pasted ${entry.text.length.toLocaleString()} characters from Hyecode Clipboard`)
   }
   const handleEditorCopyEvent = event => {
-    if (!event.target?.closest?.('.monaco-editor')) return
+    if (!event.target?.closest?.('.hyecode-editor')) return
     const editor = editorRef.current
     const model = editor?.getModel()
     const selection = editor?.getSelection()
@@ -870,7 +863,7 @@ const HyeEditorCore = () => {
     storeInternalClipboard(value, 'copy')
   }
   const handleEditorCutEvent = event => {
-    if (!event.target?.closest?.('.monaco-editor')) return
+    if (!event.target?.closest?.('.hyecode-editor')) return
     const editor = editorRef.current
     const model = editor?.getModel()
     const selection = editor?.getSelection()
@@ -879,7 +872,7 @@ const HyeEditorCore = () => {
     copyCurrentSelection(true)
   }
   const handleEditorPasteEvent = event => {
-    if (!event.target?.closest?.('.monaco-editor')) return
+    if (!event.target?.closest?.('.hyecode-editor')) return
     const systemText = event.clipboardData?.getData('text/plain')
     const internalEntry = clipboardItemsRef.current[0]
     if (typeof systemText === 'string' && systemText.length) {
@@ -1802,40 +1795,27 @@ const HyeEditorCore = () => {
     }
   }
 
-  const handleEditorMount = (editor, monaco) => {
+  const handleEditorMount = editor => {
     editorRef.current = editor
-    monacoRef.current = monaco
-    keyboardDomReadOnlyRef.current = null
     syncEditorInputMode(showCodingKeyboardRef.current)
-    keyboardInputObserverRef.current?.disconnect?.()
-    const editorDom = editor.getDomNode?.()
-    if (editorDom && typeof MutationObserver !== 'undefined') {
-      keyboardInputObserverRef.current = new MutationObserver(() => {
-        // Monaco can recreate its textarea during layout or option changes.
-        // Reapply the chosen input mode whenever that happens.
-        syncEditorInputMode(showCodingKeyboardRef.current)
-      })
-      keyboardInputObserverRef.current.observe(editorDom, { childList: true, subtree: true })
-    }
-    monaco.editor.defineTheme('pure-black', {
-      base: 'vs-dark', inherit: true,
-      rules: [{ token: 'comment', foreground: '6A9955' }],
-      colors: { 'editor.background': '#000000', 'editor.lineHighlightBackground': '#111111', 'editorLineNumber.foreground': '#333333', 'editorLineNumber.activeForeground': '#888888' }
-    })
-    monaco.editor.setTheme('pure-black')
     editor.onDidFocusEditorText(handleEditorFocus)
     editor.onDidBlurEditorText(handleEditorBlur)
-    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => { saveDirtyFiles() })
-    intelliSenseRef.current?.dispose()
-    intelliSenseRef.current = registerHyecodeIntelliSense(monaco, {
-      getFiles: () => filesRef.current,
-      getActiveFile: () => filesRef.current.find(file => file.id === activeId) || null,
-      getWorkspacePath: () => workspacePath,
-      setActiveFile: file => {
-        setActiveId(file.id)
-        setOpenFiles(previous => previous.includes(file.id) ? previous : [...previous, file.id])
-      },
-    })
+  }
+  const handleEditorUnmount = editor => { if (editorRef.current === editor) editorRef.current = null }
+  const handleEditorOpenFile = (file, position = null) => {
+    if (!file) return
+    setActiveId(file.id)
+    setOpenFiles(previous => previous.includes(file.id) ? previous : [...previous, file.id])
+    if (position) window.setTimeout(() => {
+      const editor = editorRef.current
+      const model = editor?.getModel?.()
+      if (!editor || !model) return
+      const lineNumber = Math.min(Math.max(1, position.lineNumber), model.getLineCount())
+      const column = Math.min(Math.max(1, position.column), model.getLineMaxColumn(lineNumber))
+      editor.setPosition({ lineNumber, column })
+      editor.revealPositionInCenter({ lineNumber, column })
+      editor.focus()
+    }, 160)
   }
 
   const saveDirtyFiles = async () => {
@@ -1904,12 +1884,12 @@ const HyeEditorCore = () => {
 
   const buildProblems = () => {
     const problems = []
-    const markers = monacoRef.current?.editor?.getModelMarkers?.({}) || []
+    const markers = editorRef.current?.getMarkers?.() || []
     markers.forEach((marker, index) => {
       const uri = marker.resource?.path || ''
       const modelKey = decodeURIComponent(uri.split('/').pop() || '')
-      const file = files.find(item => item.type === 'file' && (String(item.id) === modelKey || item.path === modelKey))
-      problems.push({ id: `monaco-${index}-${marker.startLineNumber}-${file?.id || modelKey}`, severity: marker.severity === 8 ? 'error' : marker.severity === 4 ? 'warning' : 'info', message: marker.message, fileId: file?.id, fileName: file?.name || modelKey || 'Editor', filePath: file?.path || '', line: marker.startLineNumber || 1, column: marker.startColumn || 1, source: marker.source || 'Monaco', navigable: Boolean(file) })
+      const file = files.find(item => item.type === 'file' && (item.id === marker.fileId || String(item.id) === modelKey || item.path === modelKey))
+      problems.push({ id: `editor-${index}-${marker.startLineNumber}-${file?.id || modelKey}`, severity: marker.severity === 8 ? 'error' : marker.severity === 4 ? 'warning' : 'info', message: marker.message, fileId: file?.id, fileName: file?.name || modelKey || 'Editor', filePath: file?.path || '', line: marker.startLineNumber || 1, column: marker.startColumn || 1, source: marker.source || 'Hyecode Editor', navigable: Boolean(file) })
     })
     files.filter(file => file.type === 'file').forEach(file => {
       const content = file.content || ''
@@ -2354,7 +2334,7 @@ const HyeEditorCore = () => {
         </div>
 
         {activeOverlay === 'project' && <div className="overlay center-modal" onClick={() => setActiveOverlay(null)}><div className="modal-content" onClick={event => event.stopPropagation()}><div className="modal-header"><h3>Open Project</h3><X size={18} onClick={() => setActiveOverlay(null)} /></div><div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}><input value={projectInput} onChange={event => setProjectInput(event.target.value)} placeholder="Project folder path" /><button className="btn-main" onClick={() => loadWorkspace(projectInput)}>Open Path</button><div className="project-open-actions"><button className="pill" onClick={pickProjectFolder}><FolderOpen size={14}/> Open Folder</button><button className="pill" onClick={() => setActiveOverlay('github')}><GitHubMark size={14}/> Git / GitHub</button></div>{projectHistory.map(path => <button className="pill" key={path} onClick={() => { setProjectInput(path); loadWorkspace(path) }}><Clock size={13} /> {path}</button>)}</div></div></div>}
-        {activeOverlay === 'console' && <DebugConsolePanel entries={filteredEntries} allEntries={debugEntries} counts={counts} filter={consoleFilter} setFilter={setConsoleFilter} search={consoleSearch} setSearch={setConsoleSearch} input={consoleInput} setInput={setConsoleInput} onSubmit={sendConsoleCommand} onClear={clearConsole} busy={consoleBusy} preserve={preserveConsole} setPreserve={setPreserveConsole} tab={debugTab} setTab={setDebugTab} expanded={expandedEntryIds} setExpanded={setExpandedEntryIds} onClose={() => setActiveOverlay(null)} running={previewRunning} />}
+        {activeOverlay === 'console' && <DebugConsolePanel entries={filteredEntries} allEntries={debugEntries} counts={counts} filter={consoleFilter} setFilter={setConsoleFilter} search={consoleSearch} setSearch={setConsoleSearch} input={consoleInput} setInput={setConsoleInput} onSubmit={sendConsoleCommand} onClear={clearConsole} busy={consoleBusy} preserve={preserveConsole} setPreserve={setPreserveConsole} tab={debugTab} setTab={setDebugTab} expanded={expandedEntryIds} setExpanded={setExpandedEntryIds} onClose={() => setActiveOverlay(null)} running={previewRunning} setStatus={setStatus} />}
         {showPermissionNotice && <div className="overlay center-modal" style={{ zIndex: 5000, background: 'rgba(0,0,0,.82)' }}><div className="modal-content" style={{ width: 'min(92vw, 460px)', border: '1px solid #3a3d43' }}><div className="modal-header"><h3>Allow storage access</h3><span style={{ color: '#8b949e', fontSize: 10 }}>FIRST-TIME SETUP</span></div><div style={{ padding: 18, color: '#c4c8ce', fontSize: 12, lineHeight: 1.7 }}><div style={{ display: 'flex', justifyContent: 'center', marginBottom: 14, color: '#8cc8ff' }}><FolderOpen size={34}/></div><p style={{ marginTop: 0 }}>Hyecode needs Android file-management access to open, create, edit, rename and save project files in shared storage.</p><p style={{ color: '#8b949e' }}>On Android 11 and newer, allow <strong>All files access</strong> in the system prompt. If you skipped it, open Settings → Apps → Hyecode → Special app access → All files access and enable it. Android may label storage permissions differently on older versions.</p><p style={{ color: '#e3b341', fontSize: 11 }}>Android controls this permission. Project operations may fail until access is enabled.</p><button className="btn-main" style={{ width: '100%', justifyContent: 'center', marginTop: 8 }} onClick={closePermissionNotice}>Continue</button></div></div></div>}
         {!showPermissionNotice && recoveryAvailable && <div className="overlay center-modal" style={{ zIndex: 4900 }}><div className="modal-content" style={{ width: 'min(92vw, 460px)' }}><div className="modal-header"><h3>Recover unsaved work?</h3><X size={18} onClick={() => { setRecoveryAvailable(false); recoverySnapshotRef.current = null; safeStorage.set('hye_recovery', null); clearWorkspaceRecovery().catch(() => {}) }}/></div><div style={{ padding: 16, color: '#aaa', fontSize: 12, lineHeight: 1.6 }}>A local recovery snapshot with unsaved edits was found on this device. Restore it into the editor, review the files, and save them when ready.</div><div style={{ padding: 16, display: 'flex', gap: 8 }}><button className="btn-main" onClick={recoverWorkspace}>Recover session</button><button className="pill" onClick={() => { setRecoveryAvailable(false); recoverySnapshotRef.current = null; safeStorage.set('hye_recovery', null); clearWorkspaceRecovery().catch(() => {}) }}>Discard snapshot</button></div></div></div>}
         {showBrandSplash && <BrandSplash />}
@@ -2389,7 +2369,7 @@ const HyeEditorCore = () => {
       
       <div className={`header ${activeFile || isTyping ? 'hidden' : ''}`}>
         <div className="header-left">Hyecode</div>
-        <div className="header-center"><button className="active">Monaco</button><button onClick={() => addDebugEntry('info', "The alternate editor is not available yet.")}>Custom</button></div>
+        <div className="header-center"><button className="active">Editor</button><button onClick={() => setStatus('Hyecode custom editor is active.')}>Custom</button></div>
         <button className="header-right" onClick={() => setActiveOverlay('project')}>Local workspace</button>
       </div>
 
@@ -2431,7 +2411,7 @@ const HyeEditorCore = () => {
           </div>
         ) : activeFile.name.toLowerCase().endsWith('.svg') && svgPreview ? (
           <div className="svg-preview-workspace"><div className="media-workspace-head"><span><FileImage size={16}/> {activeFile.name}</span><small>SVG LIVE PREVIEW</small></div><div className="svg-preview-stage"><img alt={activeFile.name} src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(activeFile.content || '')}`}/></div></div>
-        ) : <Editor path={getHyecodeModelUriPath(activeFile, workspacePath)} language={languageForFile(activeFile.name)} value={activeFile.content} onChange={handleEditorChange} onMount={handleEditorMount} theme="pure-black" options={{ minimap: { enabled: showMinimap }, fontSize: 12, lineHeight: 1.4, wordWrap: wordWrap ? 'on' : 'off', scrollBeyondLastLine: false, automaticLayout: true, padding: { top: 8, left: 0, right: 2 }, readOnly: false, domReadOnly: showCodingKeyboard, acceptSuggestionOnCommitCharacter: false, acceptSuggestionOnEnter: 'off', lineNumbersMinChars: 2, lineDecorationsWidth: 2, glyphMargin: false, quickSuggestions: { other: true, comments: false, strings: true }, suggestOnTriggerCharacters: true, tabCompletion: 'on', parameterHints: { enabled: true }, bracketPairColorization: { enabled: true }, guides: { bracketPairs: true, indentation: true }, folding: true, formatOnPaste: true, scrollbar: { horizontal: 'auto', vertical: 'auto', alwaysConsumeMouseWheel: false } }} />
+        ) : <HyecodeEditor key={activeFile.id} path={getEditorPath(activeFile, workspacePath)} file={activeFile} files={files} language={languageForFile(activeFile.name)} value={activeFile.content} onChange={handleEditorChange} onMount={handleEditorMount} onUnmount={handleEditorUnmount} onOpenFile={handleEditorOpenFile} showMinimap={showMinimap} wordWrap={wordWrap} />
         ) : <div className="empty-state"><p>Select a file to start coding</p><button className="pill" onClick={() => setActiveOverlay('tree')}><FolderTree size={14}/> Open Explorer</button></div>}
       </div>
       {showCodingKeyboard && activeFile && !['image','audio','video','pdf','archive'].includes(activeFile.mediaKind || mediaKindForFile(activeFile.name)) && <div className="coding-keyboard" onPointerDownCapture={event => { if (event.target.closest("button")) event.preventDefault() }} onMouseDown={event => { if (event.target.closest("button")) event.preventDefault() }} onTouchStart={event => { if (event.target.closest("button")) event.preventDefault() }}>
@@ -2526,7 +2506,7 @@ const HyeEditorCore = () => {
 
          {activeOverlay === 'tabs' && <div className="overlay center-modal" onClick={() => setActiveOverlay(null)}><div className="modal-content" onClick={event => event.stopPropagation()} style={{ maxWidth: 300 }}><div className="modal-header"><h3>Tab Options</h3><X size={18} onClick={() => setActiveOverlay(null)} /></div><div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 8 }}><div className="pill" onClick={closeAllSaved}>Close All Saved</div><div className="pill danger" onClick={closeAll}>Close All</div></div></div></div>}
 
-      {activeOverlay === 'console' && <DebugConsolePanel entries={filteredEntries} allEntries={debugEntries} counts={counts} filter={consoleFilter} setFilter={setConsoleFilter} search={consoleSearch} setSearch={setConsoleSearch} input={consoleInput} setInput={setConsoleInput} onSubmit={sendConsoleCommand} onClear={clearConsole} busy={consoleBusy} preserve={preserveConsole} setPreserve={setPreserveConsole} tab={debugTab} setTab={setDebugTab} expanded={expandedEntryIds} setExpanded={setExpandedEntryIds} onClose={() => setActiveOverlay(null)} running={previewRunning} />}
+      {activeOverlay === 'console' && <DebugConsolePanel entries={filteredEntries} allEntries={debugEntries} counts={counts} filter={consoleFilter} setFilter={setConsoleFilter} search={consoleSearch} setSearch={setConsoleSearch} input={consoleInput} setInput={setConsoleInput} onSubmit={sendConsoleCommand} onClear={clearConsole} busy={consoleBusy} preserve={preserveConsole} setPreserve={setPreserveConsole} tab={debugTab} setTab={setDebugTab} expanded={expandedEntryIds} setExpanded={setExpandedEntryIds} onClose={() => setActiveOverlay(null)} running={previewRunning} setStatus={setStatus} />}
 
       <div className="overlay" style={{ display: activeOverlay === 'preview' ? 'flex' : 'none', flexDirection: 'column', position: 'fixed', inset: 0, zIndex: 2000, background: '#000' }}><div style={{ padding: 12, background: '#111', borderBottom: '1px solid #333', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><span style={{ display: 'flex', alignItems: 'center', gap: 8 }}><PlayCircle size={16} /> Preview</span><X size={20} onClick={() => { setActiveOverlay(null); setStatus('Preview closed') }} style={{ cursor: 'pointer' }} /></div><div style={{ flex: 1, overflow: 'auto', display: 'flex', justifyContent: 'center', background: '#17191d' }}><iframe ref={iframeRef} title="Preview" srcDoc={previewHtml} style={{ flex: 1, width: '100%', minHeight: '100%', border: 'none', background: '#fff' }} sandbox="allow-scripts" /></div></div>
 
@@ -2538,7 +2518,7 @@ const HyeEditorCore = () => {
   )
 }
 
-const DebugConsolePanel = ({ entries, allEntries, counts, filter, setFilter, search, setSearch, input, setInput, onSubmit, onClear, busy, preserve, setPreserve, tab, setTab, expanded, setExpanded, onClose, running }) => {
+const DebugConsolePanel = ({ entries, allEntries, counts, filter, setFilter, search, setSearch, input, setInput, onSubmit, onClear, busy, preserve, setPreserve, tab, setTab, expanded, setExpanded, onClose, running, setStatus }) => {
   const endRef = useRef(null)
   const [exportMenuOpen, setExportMenuOpen] = useState(false)
   useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }) }, [entries.length])
@@ -2580,7 +2560,14 @@ const DebugConsolePanel = ({ entries, allEntries, counts, filter, setFilter, sea
             ''
           ])
         ]
-    const blob = new Blob([lines.join('\n')], { type: format === 'md' ? 'text/markdown;charset=utf-8' : 'text/plain;charset=utf-8' })
+    const content = lines.join('\n')
+    const mimeType = format === 'md' ? 'text/markdown' : 'text/plain'
+    if (Capacitor.isNativePlatform()) {
+      OpenFileBridge.saveDownload({ fileName, content, mimeType }).then(() => setStatus(`Debug session saved to Downloads as ${fileName}`)).catch(error => setStatus(`Could not save debug session: ${error?.message || 'Unknown error'}`))
+      setExportMenuOpen(false)
+      return
+    }
+    const blob = new Blob([content], { type: `${mimeType};charset=utf-8` })
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement('a')
     anchor.href = url

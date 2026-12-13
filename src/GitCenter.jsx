@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Capacitor, registerPlugin } from '@capacitor/core'
-import { GitBranch, GitCommit, GitPullRequest, RefreshCw, X, ArrowUpRight, AlertTriangle, CheckCircle2, CircleDot, ShieldCheck, ChevronRight, History, GitFork, Link2, Loader2, Copy, ExternalLink, Download, FileText } from 'lucide-react'
+import { GitBranch, GitCommit, GitPullRequest, RefreshCw, X, ArrowUpRight, ArrowDown, ArrowUp, AlertTriangle, CheckCircle2, CircleDot, ShieldCheck, ChevronRight, ChevronDown, History, GitFork, Link2, Loader2, Copy, ExternalLink, Download, FileText, Plus } from 'lucide-react'
 import { getGitGuidance, parseGitCommand, gitErrorKind } from './gitIntelligence.js'
 
 const GitBridge = registerPlugin('GitBridge')
+const OpenFileBridge = registerPlugin('OpenFileBridge')
 const keyFor = path => `hyecode_git_history:${String(path || 'workspace')}`
 const safeReadHistory = path => { try { const value = JSON.parse(localStorage.getItem(keyFor(path)) || '[]'); return Array.isArray(value) ? value.slice(-40) : [] } catch { return [] } }
 const safeWriteHistory = (path, value) => { try { localStorage.setItem(keyFor(path), JSON.stringify(value.slice(-40))) } catch {} }
@@ -62,11 +63,18 @@ export default function GitCenter({ workspacePath, githubToken, githubUser, gith
   const [selectedRepo, setSelectedRepo] = useState('')
   const [message, setMessage] = useState('')
   const [exportMenuOpen, setExportMenuOpen] = useState(false)
+  const [branchMenuOpen, setBranchMenuOpen] = useState(false)
+  const [branchItems, setBranchItems] = useState([])
+  const [branchName, setBranchName] = useState('')
+  const [creatingBranch, setCreatingBranch] = useState(false)
+  const [branchBusy, setBranchBusy] = useState(false)
+  const [scrollAtBottom, setScrollAtBottom] = useState(false)
   const [identityName, setIdentityName] = useState(() => String(gitIdentity?.name || githubUser?.name || githubUser?.login || ''))
   const [identityEmail, setIdentityEmail] = useState(() => String(gitIdentity?.email || githubUser?.email || ''))
   const [identityExpanded, setIdentityExpanded] = useState(() => !gitIdentity?.name || !gitIdentity?.email)
   const inputRef = useRef(null)
   const endRef = useRef(null)
+  const mainRef = useRef(null)
   const nativeAvailable = Capacitor.isNativePlatform()
   const guidance = useMemo(() => getGitGuidance(snapshot, { error: lastError, lastCommand, gitIdentity }), [snapshot, lastError, lastCommand, gitIdentity])
 
@@ -140,7 +148,14 @@ export default function GitCenter({ workspacePath, githubToken, githubUser, gith
             ''
           ])
         ]
-    const blob = new Blob([lines.join('\n')], { type: format === 'md' ? 'text/markdown;charset=utf-8' : 'text/plain;charset=utf-8' })
+    const content = lines.join('\n')
+    const mimeType = format === 'md' ? 'text/markdown' : 'text/plain'
+    if (nativeAvailable) {
+      OpenFileBridge.saveDownload({ fileName, content, mimeType }).then(() => setMessage(`Saved ${fileName} to Downloads.`)).catch(error => setMessage(error?.message || 'Could not save the Git session.'))
+      setExportMenuOpen(false)
+      return
+    }
+    const blob = new Blob([content], { type: `${mimeType};charset=utf-8` })
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement('a')
     anchor.href = url
@@ -302,6 +317,83 @@ ${statusResponse(fetched)}`, true)
     finally { setBusy(false) }
   }
 
+  const loadBranches = async () => {
+    if (!nativeAvailable || !workspacePath) return
+    setBranchBusy(true)
+    try {
+      if (snapshot?.remoteUrl) {
+        try {
+          const fetched = await GitBridge.fetch({ path: workspacePath, remote: 'origin', token: githubToken })
+          setSnapshot(fetched)
+        } catch (fetchError) {
+          setMessage(`Showing cached branches because the remote could not be refreshed: ${fetchError?.message || 'Fetch failed.'}`)
+        }
+      }
+      const result = await GitBridge.branch({ path: workspacePath, action: 'list', all: true })
+      setBranchItems((result.branches || []).filter(item => !item.name.endsWith('/HEAD')))
+      setBranchMenuOpen(true)
+    } catch (error) { setMessage(error?.message || 'Branches could not be loaded.') }
+    finally { setBranchBusy(false) }
+  }
+
+  const switchBranch = async branch => {
+    if (!branch || branch.current || branchBusy || busy) return
+    setBranchBusy(true)
+    try {
+      const isRemote = Boolean(branch.remote)
+      let result
+      if (isRemote) {
+        const remoteName = branch.remoteName || branch.name.split('/')[0]
+        const localName = branch.remoteBranch || branch.name.slice(remoteName.length + 1)
+        const alreadyLocal = branchItems.some(item => !item.remote && item.name === localName)
+        if (alreadyLocal) {
+          result = await GitBridge.branch({ path: workspacePath, action: 'switch', name: localName })
+          result = await GitBridge.branch({ path: workspacePath, action: 'set-upstream', remote: remoteName, upstreamBranch: localName, localBranch: localName })
+        } else {
+          result = await GitBridge.branch({ path: workspacePath, action: 'create', name: localName, startPoint: branch.name, switchAfterCreate: true, trackRemote: remoteName })
+        }
+      } else {
+        result = await GitBridge.branch({ path: workspacePath, action: 'switch', name: branch.name })
+      }
+      setSnapshot(result)
+      setBranchItems((result.branches || []).filter(item => !item.name.endsWith('/HEAD')))
+      setBranchMenuOpen(false)
+      setMessage(`Switched to ${result.branch || branch.name}.`)
+      appendEntry('Switch branch', `Now on ${result.branch || branch.name}.\n\n${statusResponse(result)}`, true)
+    } catch (error) {
+      const fresh = await GitBridge.inspect({ path: workspacePath }).catch(() => null)
+      if (fresh) setSnapshot(fresh)
+      setMessage(error?.message || 'Could not switch branches. Your current work has not been intentionally discarded.')
+    } finally { setBranchBusy(false) }
+  }
+
+  const createBranch = async () => {
+    const name = branchName.trim()
+    if (!name || branchBusy || busy) return
+    setBranchBusy(true)
+    try {
+      const result = await GitBridge.branch({ path: workspacePath, action: 'create', name, startPoint: snapshot?.branch || 'HEAD', switchAfterCreate: true })
+      setSnapshot(result)
+      setBranchItems((result.branches || []).filter(item => !item.name.endsWith('/HEAD')))
+      setCreatingBranch(false)
+      setBranchMenuOpen(false)
+      setBranchName('')
+      setMessage(`Created and switched to ${result.branch || name}.`)
+      appendEntry('Create branch', `Created and switched to ${result.branch || name}.\n\n${statusResponse(result)}`, true)
+    } catch (error) { setMessage(error?.message || 'Branch could not be created.') }
+    finally { setBranchBusy(false) }
+  }
+
+  const handleMainScroll = event => {
+    const el = event.currentTarget
+    setScrollAtBottom(el.scrollTop + el.clientHeight >= el.scrollHeight - 32)
+  }
+  const jumpMain = () => {
+    const el = mainRef.current
+    if (!el) return
+    el.scrollTo({ top: scrollAtBottom ? 0 : el.scrollHeight, behavior: 'smooth' })
+  }
+
   const openGitHub = () => onOpenGitHub?.()
   const count = guidance.counts || { staged: 0, modified: 0, untracked: 0, deleted: 0, conflicts: 0, ahead: 0, behind: 0 }
   const connectedLabel = githubUser?.login ? `GitHub · ${githubUser.login}` : 'GitHub connected'
@@ -320,9 +412,14 @@ ${statusResponse(fetched)}`, true)
 
         <div className="git-center-workspace-line">
           <div className="git-center-workspace-copy"><span>WORKSPACE</span><strong title={workspacePath}>{shortPath(workspacePath) || 'No workspace opened'}</strong></div>
-          {snapshot?.repoExists && <div className="git-center-branch"><GitBranch size={13}/>{snapshot.branch || 'detached'}</div>}
+          {snapshot?.repoExists && <button type="button" className="git-center-branch git-center-branch-trigger" onClick={branchMenuOpen ? () => setBranchMenuOpen(false) : loadBranches} disabled={branchBusy || busy} aria-expanded={branchMenuOpen}><GitBranch size={13}/>{snapshot.branch || 'detached'}<ChevronDown size={12}/></button>}
           {!snapshot?.repoExists && <div className="git-center-state-chip"><CircleDot size={12}/> {nativeAvailable ? 'Not initialized' : 'Android only'}</div>}
         </div>
+        {branchMenuOpen && <div className="git-center-branch-menu">
+          <div className="git-center-branch-menu-heading"><strong>Branches</strong><button type="button" onClick={loadBranches} disabled={branchBusy}><RefreshCw size={12}/></button></div>
+          <div className="git-center-branch-list">{branchItems.map(item => <button type="button" key={`${item.remote ? 'remote' : 'local'}:${item.name}`} className={`${item.current ? 'current' : ''}${item.remote ? ' remote' : ''}`} onClick={() => switchBranch(item)} disabled={branchBusy || item.current}><GitBranch size={13}/><span>{item.name}</span>{item.remote && <small>Remote</small>}{item.current && <CheckCircle2 size={13}/>}</button>)}</div>
+          {creatingBranch ? <div className="git-center-create-branch"><input value={branchName} onChange={event => setBranchName(event.target.value)} placeholder="New branch name" autoFocus onKeyDown={event => { if (event.key === 'Enter') createBranch() }}/><button type="button" onClick={createBranch} disabled={!branchName.trim() || branchBusy}>Create</button></div> : <button type="button" className="git-center-new-branch" onClick={() => setCreatingBranch(true)}><Plus size={13}/> Create new branch</button>}
+        </div>}
 
         {!nativeAvailable && <div className="git-center-glass git-center-notice"><AlertTriangle size={17}/><div><strong>Local Git needs the Android app</strong><p>This browser view cannot access the device’s local .git directory. The command interface is available in the installed Android build.</p></div></div>}
         {!workspacePath && <div className="git-center-glass git-center-notice"><AlertTriangle size={17}/><div><strong>No project is open</strong><p>Open a project folder first. Git operates on that exact workspace and does not scan or change unrelated folders.</p></div></div>}
@@ -334,7 +431,7 @@ ${statusResponse(fetched)}`, true)
           {(count.ahead > 0 || count.behind > 0) && <span><b>↑{count.ahead} ↓{count.behind}</b></span>}
         </div>}
 
-        <main className="git-center-main">
+        <main ref={mainRef} onScroll={handleMainScroll} className="git-center-main">
           <section className="git-center-glass" style={{ padding: 13, display: 'grid', gap: 9 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
               <div style={{ minWidth: 0 }}>
@@ -411,6 +508,8 @@ ${statusResponse(fetched)}`, true)
             <div ref={endRef}/>
           </section>
         </main>
+
+        <button type="button" className="git-center-scroll-fab" onClick={jumpMain} aria-label={scrollAtBottom ? 'Scroll to top' : 'Scroll to bottom'} title={scrollAtBottom ? 'Scroll to top' : 'Scroll to bottom'}>{scrollAtBottom ? <ArrowUp size={17}/> : <ArrowDown size={17}/>}</button>
 
         {pendingConfirmation && <div className="git-center-confirm-backdrop">
           <section className="git-center-glass git-center-confirm" role="alertdialog" aria-modal="true">

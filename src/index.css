@@ -1606,15 +1606,6 @@ input, textarea, select {
 .hye-editor-shell .tree-node { touch-action: pan-y; }
 .hye-editor-shell .tree-node.drop-target { background: rgba(88,166,255,.18); }
 
-/* Compact Monaco gutter: reclaim space on both sides of the line numbers. */
-.hye-editor-shell .monaco-editor .margin-view-overlays .line-numbers,
-.hye-editor-shell .monaco-editor .margin-view-overlays .line-numbers.active-line-number {
-  padding-left: 2px !important;
-  padding-right: 2px !important;
-}
-.hye-editor-shell .monaco-editor .margin {
-  padding-left: 0 !important;
-}
 
 /* HYECODE WORKSPACE ROOT + COMPACT FILE TABS */
 .hye-editor-shell .workspace-root-row {
@@ -1713,6 +1704,7 @@ input, textarea, select {
   backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
 }
 .git-center-shell {
+  position: relative;
   display: flex; flex-direction: column; width: min(100%, 760px); min-height: 0; overflow: hidden;
   color: #e6edf7; background: linear-gradient(155deg, rgba(15,22,33,.98), rgba(4,7,12,.985));
   border: 1px solid rgba(139,171,211,.2); border-radius: 19px;
@@ -1873,7 +1865,7 @@ input, textarea, select {
 .hye-editor-shell .tree-temporary-group .tree-item { min-height: 27px; padding-top: 3px !important; padding-bottom: 3px !important; gap: 5px !important; }
 .hye-editor-shell .tree-temporary-group .tree-item > span { font-size: 10.5px !important; }
 .hye-editor-shell .tree-group-label { padding: 6px 10px 4px; font-size: 8px; letter-spacing: .12em; color: #8298b4; }
-/* Keep custom-keyboard taps from moving focus away from Monaco. */
+/* Keep custom-keyboard taps from moving focus away from the editor input. */
 .hye-editor-shell .coding-keyboard button { -webkit-tap-highlight-color: transparent; user-select: none; }
 
 
@@ -1893,3 +1885,283 @@ input, textarea, select {
   width: 6px;
   border-top: 1px solid rgba(151,169,190,.22);
 }
+
+/* Git Center branch selector and scroll navigation */
+.git-center-workspace-line { position: relative; }
+.git-center-branch-trigger { cursor: pointer; font: inherit; }
+.git-center-branch-trigger:disabled { opacity: .65; }
+.git-center-branch-menu { position: absolute; z-index: 30; top: 100px; right: 12px; width: min(290px, calc(100% - 24px)); max-height: min(55dvh, 390px); display: flex; flex-direction: column; gap: 8px; padding: 10px; color: #e6edf7; background: #101925; border: 1px solid rgba(139,171,211,.28); border-radius: 12px; box-shadow: 0 16px 42px rgba(0,0,0,.55); }
+.git-center-branch-menu-heading { display: flex; align-items: center; justify-content: space-between; color: #cbd9eb; font-size: 11px; }
+.git-center-branch-menu-heading button { display: grid; place-items: center; width: 27px; height: 27px; color: #9ebce0; background: rgba(91,145,207,.1); border: 1px solid rgba(127,174,226,.18); border-radius: 8px; }
+.git-center-branch-list { display: grid; gap: 3px; overflow-y: auto; }
+.git-center-branch-list button { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 9px; color: #aebed2; background: transparent; border: 0; border-radius: 8px; text-align: left; font-size: 10px; }
+.git-center-branch-list button span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.git-center-branch-list button small { flex: 0 0 auto; color: #8193aa; font-size: 9px; letter-spacing: .02em; }
+.git-center-branch-list button.current { color: #8fe0b3; background: rgba(58,151,103,.12); }
+.git-center-branch-list button:disabled { opacity: 1; }
+.git-center-branch-list button:not(:disabled):active, .git-center-new-branch:active { background: rgba(91,145,207,.16); }
+.git-center-new-branch { display: flex; align-items: center; gap: 7px; padding: 9px; color: #a9ccf4; background: rgba(91,145,207,.09); border: 1px solid rgba(127,174,226,.16); border-radius: 8px; text-align: left; font-size: 10px; }
+.git-center-create-branch { display: flex; gap: 6px; }
+.git-center-create-branch input { flex: 1; min-width: 0; padding: 9px; color: #e6edf7; background: #080e16; border: 1px solid rgba(127,174,226,.25); border-radius: 8px; font-size: 10px; }
+.git-center-create-branch button { padding: 0 11px; color: #e9f3ff; background: #285b8d; border: 1px solid rgba(134,183,237,.3); border-radius: 8px; font-size: 10px; }
+.git-center-scroll-fab { position: absolute; z-index: 24; left: 13px; bottom: 69px; display: grid; place-items: center; width: 38px; height: 38px; color: #d8eaff; background: rgba(39,91,143,.94); border: 1px solid rgba(145,190,239,.4); border-radius: 50%; box-shadow: 0 5px 18px rgba(0,0,0,.4); }
+.git-center-scroll-fab:active { transform: scale(.95); }
+
+/* HYECODE CUSTOM EDITOR — textarea input with a synchronized code-rendering layer. */
+.hye-editor-shell .hyecode-editor {
+  position: relative;
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  color: #d7dce5;
+  background: #000;
+  font-family: 'JetBrains Mono', 'Fira Code', Consolas, monospace;
+  font-variant-ligatures: none;
+}
+.hye-editor-shell .hye-editor-gutter {
+  grid-column: 1;
+  grid-row: 1;
+  position: relative;
+  overflow: hidden;
+  padding-top: 8px;
+  background: #000;
+  border-right: 1px solid #15191f;
+  color: #3d444e;
+  user-select: none;
+  text-align: right;
+}
+.hye-editor-shell .hye-editor-gutter-inner { will-change: transform; }
+.hye-editor-shell .hye-editor-gutter-line {
+  box-sizing: border-box;
+  padding: 0 7px 0 2px;
+  color: #383f49;
+  font: inherit;
+  font-size: 10px;
+  cursor: text;
+}
+.hye-editor-shell .hye-editor-gutter-line.active { color: #929ba8; }
+.hye-editor-shell .hye-editor-main {
+  grid-column: 2;
+  grid-row: 1;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: #000;
+}
+.hye-editor-shell .hye-editor-viewport {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: #2d333b #080a0d;
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
+}
+.hye-editor-shell .hye-editor-viewport::-webkit-scrollbar { width: 7px; height: 7px; }
+.hye-editor-shell .hye-editor-viewport::-webkit-scrollbar-thumb { background: #303740; border-radius: 8px; }
+.hye-editor-shell .hye-editor-viewport::-webkit-scrollbar-track { background: #080a0d; }
+.hye-editor-shell .hye-editor-content {
+  position: relative;
+  box-sizing: border-box;
+  min-width: 100%;
+  min-height: 100%;
+  padding: 0;
+  isolation: isolate;
+}
+.hye-editor-shell .hye-editor-highlight {
+  position: relative;
+  z-index: 1;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 100%;
+  margin: 0;
+  padding: 8px 18px 28px 0;
+  overflow: visible;
+  color: #d7dce5;
+  background: transparent;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0;
+  tab-size: 2;
+  white-space: pre;
+  word-break: normal;
+  pointer-events: none;
+}
+.hye-editor-shell .hye-editor-highlight code { font: inherit; }
+.hye-editor-shell .hye-editor-highlight.wrapped { white-space: pre-wrap; overflow-wrap: anywhere; }
+.hye-editor-shell .hye-editor-input {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  min-height: 100%;
+  margin: 0;
+  padding: 8px 18px 28px 0;
+  resize: none;
+  overflow: hidden;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: #f1f5fb;
+  background: transparent;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0;
+  tab-size: 2;
+  white-space: pre;
+  word-break: normal;
+  opacity: 1;
+  touch-action: pan-x pan-y;
+  -webkit-tap-highlight-color: transparent;
+}
+.hye-editor-shell .hye-editor-input:focus { outline: none; }
+.hye-editor-shell .hye-editor-input::selection { background: rgba(61, 119, 190, .55); color: transparent; }
+.hye-editor-shell .hye-editor-input::-webkit-scrollbar { display: none; }
+.hye-editor-shell .hye-editor-content:has(.hye-editor-highlight.wrapped) .hye-editor-input { white-space: pre-wrap; overflow-wrap: anywhere; }
+.hye-editor-shell .hye-editor-active-line {
+  position: absolute;
+  z-index: 0;
+  left: 0;
+  right: 0;
+  background: #101317;
+  pointer-events: none;
+}
+.hye-editor-shell .hye-editor-placeholder {
+  position: absolute;
+  z-index: 3;
+  top: 8px;
+  left: 0;
+  color: #3e4651;
+  font-size: 12px;
+  pointer-events: none;
+}
+.hye-editor-shell .hye-editor-token-comment { color: #6a9955; }
+.hye-editor-shell .hye-editor-token-string { color: #ce9178; }
+.hye-editor-shell .hye-editor-token-number { color: #b5cea8; }
+.hye-editor-shell .hye-editor-token-keyword { color: #c586c0; }
+.hye-editor-shell .hye-editor-token-builtin { color: #4ec9b0; }
+.hye-editor-shell .hye-editor-token-function { color: #dcdcaa; }
+.hye-editor-shell .hye-editor-token-type { color: #4ec9b0; }
+.hye-editor-shell .hye-editor-token-tag { color: #569cd6; }
+.hye-editor-shell .hye-editor-token-attribute { color: #9cdcfe; }
+.hye-editor-shell .hye-editor-token-property { color: #9cdcfe; }
+.hye-editor-shell .hye-editor-token-operator { color: #d4d4d4; }
+.hye-editor-shell .hye-editor-token-punctuation { color: #c8cdd5; }
+.hye-editor-shell .hye-bracket-match { color: #fff !important; background: rgba(82, 145, 215, .28); outline: 1px solid rgba(105, 165, 230, .55); border-radius: 2px; }
+.hye-editor-shell .hye-editor-minimap {
+  position: absolute;
+  z-index: 4;
+  top: 7px;
+  right: 2px;
+  bottom: 2px;
+  width: 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 2px 3px;
+  overflow: hidden;
+  opacity: .74;
+  background: rgba(8, 11, 15, .9);
+  border-left: 1px solid rgba(99, 112, 130, .22);
+  cursor: pointer;
+}
+.hye-editor-shell .hye-editor-minimap > div { flex: 1 1 0; min-height: 1px; max-height: 3px; background: #657589; opacity: .55; }
+.hye-editor-shell .hye-editor-minimap > div.active { background: #77b7ff; opacity: 1; }
+.hye-editor-shell .hyecode-editor.has-minimap .hye-editor-highlight,
+.hye-editor-shell .hyecode-editor.has-minimap .hye-editor-input { padding-right: 62px; }
+.hye-editor-shell .hye-editor-suggestions {
+  position: absolute;
+  z-index: 8;
+  top: 9px;
+  right: 8px;
+  width: min(270px, calc(100% - 16px));
+  max-height: min(44dvh, 300px);
+  overflow: auto;
+  padding: 4px;
+  background: #171c24;
+  border: 1px solid #3a4655;
+  border-radius: 8px;
+  box-shadow: 0 12px 30px rgba(0,0,0,.5);
+}
+.hye-editor-shell .hye-editor-suggestions button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px;
+  color: #d9e4f2;
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  text-align: left;
+  font: inherit;
+  font-size: 10px;
+}
+.hye-editor-shell .hye-editor-suggestions button.active,
+.hye-editor-shell .hye-editor-suggestions button:hover { background: #26384d; }
+.hye-editor-shell .hye-editor-suggestions button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hye-editor-shell .hye-editor-suggestions button small { flex: 0 1 auto; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #8293a8; font-size: 8px; }
+.hye-editor-shell .hye-editor-references {
+  position: absolute;
+  z-index: 9;
+  top: 8px;
+  left: 8px;
+  width: min(360px, calc(100% - 16px));
+  max-height: min(52dvh, 360px);
+  overflow: auto;
+  padding: 5px;
+  color: #d9e4f2;
+  background: #171c24;
+  border: 1px solid #3a4655;
+  border-radius: 8px;
+  box-shadow: 0 12px 30px rgba(0,0,0,.5);
+}
+.hye-editor-shell .hye-editor-references-head { position: sticky; top: -5px; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 7px; background: #171c24; color: #9fc7f2; font-size: 10px; }
+.hye-editor-shell .hye-editor-references-head button { width: 22px; height: 22px; color: #aabbd0; background: transparent; border: 0; font-size: 17px; }
+.hye-editor-shell .hye-editor-references > button { display: grid; gap: 3px; width: 100%; min-width: 0; padding: 7px; color: #d9e4f2; background: transparent; border: 0; border-radius: 5px; text-align: left; }
+.hye-editor-shell .hye-editor-references > button:active { background: #26384d; }
+.hye-editor-shell .hye-editor-references > button small { color: #86a9d0; font-size: 9px; }
+.hye-editor-shell .hye-editor-references > button span { overflow: hidden; color: #aeb9c9; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.hye-editor-shell .hye-editor-references p { padding: 8px; color: #8d9aab; font-size: 10px; }
+.hye-editor-shell .hye-bracket-level-0 { color: #ffd700; }
+.hye-editor-shell .hye-bracket-level-1 { color: #da70d6; }
+.hye-editor-shell .hye-bracket-level-2 { color: #179fff; }
+
+.hye-editor-shell .hye-editor-find-panel {
+  position: absolute;
+  z-index: 10;
+  top: 8px;
+  right: 8px;
+  width: min(430px, calc(100% - 16px));
+  padding: 5px;
+  color: #d9e4f2;
+  background: #171c24;
+  border: 1px solid #3a4655;
+  border-radius: 8px;
+  box-shadow: 0 12px 30px rgba(0,0,0,.5);
+}
+.hye-editor-shell .hye-editor-find-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.hye-editor-shell .hye-editor-find-row + .hye-editor-find-row { margin-top: 5px; }
+.hye-editor-shell .hye-editor-find-row input { flex: 1 1 auto; width: 1px; min-width: 0; height: 29px; padding: 0 7px; color: #e8eef7; background: #0f1319; border: 1px solid #384452; border-radius: 5px; font: inherit; font-size: 11px; outline: none; }
+.hye-editor-shell .hye-editor-find-row input:focus { border-color: #639bd2; }
+.hye-editor-shell .hye-editor-find-row span { flex: 0 0 auto; min-width: 42px; color: #93a4b8; text-align: center; font-size: 9px; }
+.hye-editor-shell .hye-editor-find-row button { flex: 0 0 auto; min-width: 27px; height: 28px; padding: 0 6px; color: #dce6f2; background: #293441; border: 1px solid #3c4c5e; border-radius: 5px; font-size: 10px; }
+.hye-editor-shell .hye-editor-find-row button:disabled { opacity: .4; }
+.hye-editor-shell .hye-editor-find-row.replace input { flex: 1 1 0; }
+.hye-editor-shell .hye-find-hit { background: rgba(194, 151, 52, .26); border-radius: 2px; }
+.hye-editor-shell .hye-find-active { background: rgba(220, 155, 26, .48); outline: 1px solid rgba(244, 190, 72, .75); }

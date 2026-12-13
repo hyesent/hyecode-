@@ -6,7 +6,7 @@ const languageAliases = { js: 'javascript', jsx: 'javascript', mjs: 'javascript'
 const languageForProjectFile = file => {
   const name = String(file?.name || file?.path || '').split('/').pop().toLowerCase()
   const extension = name.includes('.') ? name.split('.').pop() : name
-  // Keep Monaco's HTML tokenizer for component files, but choose their framework catalog here.
+  // Choose framework-aware catalogs for component files; editor tokenization is handled separately.
   if (['vue','svelte','astro'].includes(extension)) return extension
   if (file?.language) return languageAliases[file.language] || file.language
   const map = {

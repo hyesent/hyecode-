@@ -7,7 +7,8 @@ export const gitErrorKind = message => {
   if (/authentication failed|not authorized|auth fail|invalid username|bad credentials|http 401|http 403|permission to .* denied|invalid credentials|could not read username|authentication is required/.test(value)) return 'auth'
   if (/non-fast-forward|nonfastforward|rejected_remote_changed|fetch first|rejected.*(non-fast-forward|fetch first|nonfastforward)|failed to push some refs/.test(value)) return 'non-fast-forward'
   if (/no upstream|no tracking information|set the remote as upstream/.test(value)) return 'upstream'
-  if (/no remote|remote .* not found|unknown host|not a valid remote/.test(value)) return 'remote'
+  if (/remote .* not found|does not appear to be a git repository|repository not found|no such remote/.test(value)) return 'remote-not-found'
+  if (/no remote|unknown host|not a valid remote/.test(value)) return 'remote'
   if (/conflict|could not apply|unmerged|needs merge|both modified|both added|both deleted/.test(value)) return 'conflict'
   if (/diverg|cannot fast-forward|not possible to fast-forward/.test(value)) return 'diverged'
   if (/identity unknown|please tell me who you are|user\.name|user\.email|author identity|author identity is incomplete|commit.*(name|email).*missing/.test(value)) return 'identity'
@@ -16,6 +17,7 @@ export const gitErrorKind = message => {
   if (/cannot lock ref|unable to create .*\.lock|index\.lock|another git process|lock failure|could not lock/.test(value)) return 'lock'
   if (/permission denied|access denied|read-only file system|operation not permitted|could not create leading directories/.test(value)) return 'permission'
   if (/protected branch|pre-receive hook declined|repository rule violations|branch protection|push declined due to repository rule/.test(value)) return 'protected-branch'
+  if (/push rejected|rejected .*remote|remote rejected|remote end hung up|failed to push|update rejected|hook declined/.test(value)) return 'push-rejected'
   if (/no space left|disk full|not enough space/.test(value)) return 'storage'
   if (/corrupt|bad object|invalid object|object .* is corrupted|index file smaller than expected/.test(value)) return 'corrupt-repository'
   if (/dns|unknownhost|timeout|timed out|connection reset|network is unreachable|could not resolve host/.test(value)) return 'network'
@@ -23,6 +25,7 @@ export const gitErrorKind = message => {
   if (/unrelated histories/.test(value)) return 'unrelated-histories'
   if (/not a git repository|no \.git/.test(value)) return 'not-repository'
   if (/branch .* already exists|a branch named .* already exists|refusing to create branch .* already exists/.test(value)) return 'branch-exists'
+  if (/invalid branch name|not a valid branch name|invalid ref name|not a valid ref name|is not a valid branch|branch name.*(invalid|not allowed)|invalid.*branch/.test(value)) return 'invalid-branch-name'
   if (/local changes .* would be overwritten by (checkout|merge)|would be overwritten by (checkout|merge)|please commit your changes or stash them before you switch branches/.test(value)) return 'checkout-overwrite'
   if (/not something we can merge|not a valid object name|branch .* not found|ref .* not found|couldn't find remote ref|cannot resolve .* as a ref/.test(value)) return 'branch-missing'
   if (/bad revision|unknown revision|ambiguous argument .* unknown revision|could not parse object/.test(value)) return 'lost-reference'
@@ -134,6 +137,22 @@ export function getGitGuidance(snapshot, context = {}) {
     description = 'Do not create a duplicate. Inspect local and remote branch names, then switch to the intended branch or choose a distinct new name.'
     health = 'attention'
     suggestions.push(command('List local and remote branches', 'git branch -a', 'Find the exact existing branch name.', 'primary'))
+  } else if (error === 'invalid-branch-name') {
+    title = 'Git rejected that branch name'
+    description = 'The name contains a character or pattern Git does not allow. Use a descriptive name such as feature/login-screen; avoid spaces, control characters, consecutive dots, trailing slashes, and the sequences @\u007b or \\.'
+    health = 'attention'
+    suggestions.push(command('List existing branches', 'git branch -a', 'Check the project naming style before choosing another name.', 'primary'))
+  } else if (error === 'push-rejected') {
+    title = 'The remote rejected this push'
+    description = 'The server refused the update for a reason other than a recognized non-fast-forward, authentication, or protected-branch error. Read the complete rejection message and inspect the remote before retrying. Do not force-push as a first response.'
+    health = 'attention'
+    suggestions.push(command('Inspect repository and tracking state', 'git status', 'Confirm the current branch, upstream, and ahead/behind counts.', 'primary'))
+    suggestions.push(command('Inspect remote configuration', 'git remote -v', 'Verify the destination repository without changing it.'))
+  } else if (error === 'remote-not-found') {
+    title = 'The configured remote could not be found'
+    description = 'The remote name or destination may be incorrect, or the repository may have moved. Verify the remote URL and access before attempting another push.'
+    health = 'attention'
+    suggestions.push(command('Inspect configured remotes', 'git remote -v', 'Read the configured remote names and URLs.', 'primary'))
   } else if (error === 'branch-missing' || error === 'lost-reference') {
     title = error === 'lost-reference' ? 'Git cannot resolve that commit or reference' : 'Git cannot find that branch or reference'
     description = error === 'lost-reference' ? 'The commit may still be reachable through the local reflog even if its branch was deleted or its reference moved. Inspect recovery entries before changing history.' : 'The name may be mistyped, not fetched yet, or deleted locally. Refresh remote refs and inspect the local reflog before assuming its commits are gone.'
@@ -412,7 +431,10 @@ export function parseGitCommand(input) {
     if (rest.length !== 1 || rest[0].startsWith('-')) return { ok: false, reason: 'Only one branch name is supported for a switch. Other checkout flags are not ignored.' }
     return result('branch', { action: 'switch', name: rest[0] })
   }
-  if (verb === 'merge') return rest.length === 1 && rest[0] ? result('merge', { branch: rest[0] }, { requiresConfirmation: true, confirmationTitle: `Merge ${rest[0]} into the current branch?`, confirmationBody: 'This may create a merge commit or stop with conflicts. Review the working tree and make sure important local edits are saved before proceeding.' }) : { ok: false, reason: 'Specify exactly one branch to merge.' }
+  if (verb === 'merge') {
+    if (rest.includes('--allow-unrelated-histories')) return { ok: false, reason: 'This Android Git engine (JGit 5.13) does not implement Git’s --allow-unrelated-histories merge option. No merge was attempted and no files were changed. Clone the existing remote first or use a supported Git client to deliberately combine the two root histories after backing up both sides.' }
+    return rest.length === 1 && rest[0] && !rest[0].startsWith('-') ? result('merge', { branch: rest[0] }, { requiresConfirmation: true, confirmationTitle: `Merge ${rest[0]} into the current branch?`, confirmationBody: 'This may create a merge commit or stop with conflicts. Review the working tree and make sure important local edits are saved before proceeding.' }) : { ok: false, reason: 'Specify exactly one branch to merge. Git Center does not silently ignore merge options.' }
+  }
   if (verb === 'rebase') {
     if (lower === '--continue' || lower === '--abort' || lower === '--skip') return rest.length === 1 ? result('rebase', { action: lower.slice(2) }) : { ok: false, reason: 'Use the rebase action flag by itself.' }
     return rest.length === 1 && rest[0] ? result('rebase', { action: 'start', upstream: rest[0] }, { requiresConfirmation: true, confirmationTitle: `Rebase current commits onto ${rest[0]}?`, confirmationBody: 'Rebase rewrites the IDs of local commits being replayed. Do not rebase commits that other people already depend on. A backup branch is a sensible precaution.' }) : { ok: false, reason: 'Specify an upstream branch, or use --continue, --skip, or --abort.' }

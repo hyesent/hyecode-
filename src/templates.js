@@ -420,7 +420,6 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: {
-          'monaco': ['@monaco-editor/react'],
           'vendor': ['react', 'react-dom'],
           'supabase': ['@supabase/supabase-js'],
           'ui': ['lucide-react']
@@ -440,7 +439,7 @@ export default defineConfig({
     host: true
   },
   optimizeDeps: {
-    include: ['react', 'react-dom', '@monaco-editor/react']
+    include: ['react', 'react-dom']
   }
 })`,
     desc: 'Vite config with PWA, chunking, aliases'
@@ -890,10 +889,10 @@ jobs:
     name: 'README.md',
     code: `# HYE Editor
 
-Mobile-first code editor with AI templates. Built for Android using Capacitor + React + Monaco.
+Mobile-first code editor with AI templates. Built for Android using Capacitor + React with the Hyecode custom editor.
 
 ## Features
-- Monaco Editor with IntelliSense, bracket colorization
+- Custom synchronized code editor with syntax highlighting, suggestions and bracket matching
 - File system access via Capacitor
 - 18+ boilerplate templates
 - Hugging Face AI code generation via HYE-API.onrender.com
