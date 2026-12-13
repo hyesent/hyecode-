@@ -48,6 +48,10 @@ dependencies {
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
     // Android-compatible pure-Java Git engine; 5.13.5 includes the CVE-2025-4949 parser hardening.
     implementation 'org.eclipse.jgit:org.eclipse.jgit:5.13.5.202508271544-r'
+    // Native extraction for TAR/GZIP/7z and RAR. SevenZFile uses a seekable local file;
+    // the plugin stages Android content URIs into the app cache before extraction.
+    implementation 'org.apache.commons:commons-compress:1.28.0'
+    implementation 'com.github.junrar:junrar:8.1.2'
 }
 
 
