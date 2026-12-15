@@ -1938,12 +1938,34 @@ input, textarea, select {
 .hye-editor-shell .hye-editor-gutter-inner { will-change: transform; }
 .hye-editor-shell .hye-editor-gutter-line {
   box-sizing: border-box;
-  padding: 0 7px 0 2px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 2px;
+  padding: 0 5px 0 1px;
   color: #383f49;
   font: inherit;
   font-size: 10px;
   cursor: text;
 }
+.hye-editor-shell .hye-editor-gutter-line > span { min-width: 10px; text-align: right; }
+.hye-editor-shell .hye-fold-toggle {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 10px;
+  width: 10px;
+  height: 14px;
+  padding: 0;
+  margin: 0;
+  color: #788493;
+  background: transparent;
+  border: 0;
+  border-radius: 3px;
+  font: 12px/1 sans-serif;
+  cursor: pointer;
+}
+.hye-editor-shell .hye-fold-toggle:active { color: #9bd0ff; background: rgba(88,166,255,.16); }
+.hye-editor-shell .hye-fold-toggle.collapsed { color: #8fc8ff; font-size: 16px; }
 .hye-editor-shell .hye-editor-gutter-line.active { color: #929ba8; }
 .hye-editor-shell .hye-editor-main {
   grid-column: 2;
@@ -2031,6 +2053,19 @@ input, textarea, select {
 .hye-editor-shell .hye-editor-input::selection { background: rgba(61, 119, 190, .55); color: transparent; }
 .hye-editor-shell .hye-editor-input::-webkit-scrollbar { display: none; }
 .hye-editor-shell .hye-editor-content:has(.hye-editor-highlight.wrapped) .hye-editor-input { white-space: pre-wrap; overflow-wrap: anywhere; }
+.hye-editor-shell .hye-fold-view-notice {
+  position: absolute;
+  z-index: 4;
+  top: 3px;
+  right: 8px;
+  padding: 3px 7px;
+  color: #9eb5ce;
+  background: rgba(15, 22, 31, .94);
+  border: 1px solid rgba(113, 145, 180, .25);
+  border-radius: 6px;
+  font: 9px/1.35 system-ui, sans-serif;
+  pointer-events: none;
+}
 .hye-editor-shell .hye-editor-active-line {
   position: absolute;
   z-index: 0;
