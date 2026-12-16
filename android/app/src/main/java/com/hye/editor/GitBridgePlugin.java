@@ -302,6 +302,10 @@ public class GitBridgePlugin extends Plugin {
                 } catch (Exception ignored) { }
             }
             result.put("repoExists", true);
+            result.put("hasCommits", head != null);
+            result.put("gitDir", repo.getDirectory().getAbsolutePath());
+            result.put("workTree", repo.getWorkTree() == null ? "" : repo.getWorkTree().getAbsolutePath());
+            result.put("bare", repo.isBare());
             result.put("branch", branch);
             result.put("detachedHead", fullBranch != null && !fullBranch.startsWith(Constants.R_HEADS));
             result.put("head", head == null ? "" : head.name());
@@ -310,6 +314,12 @@ public class GitBridgePlugin extends Plugin {
             result.put("upstream", upstream == null ? "" : upstream);
             result.put("hasUpstream", configuredUpstream);
             result.put("hasFetchedUpstream", remoteHead != null);
+            result.put("upstreamBranch", mergeRef == null ? "" : (mergeRef.startsWith(Constants.R_HEADS) ? mergeRef.substring(Constants.R_HEADS.length()) : mergeRef));
+            result.put("branchRemote", remoteName == null ? "" : remoteName);
+            result.put("remoteCount", remoteConfigs.size());
+            result.put("defaultBranch", repo.getConfig().getString("init", null, "defaultBranch") == null ? "" : repo.getConfig().getString("init", null, "defaultBranch"));
+            result.put("objectFormat", repo.getConfig().getString("extensions", null, "objectFormat") == null ? "sha1" : repo.getConfig().getString("extensions", null, "objectFormat"));
+            result.put("shallow", new File(repo.getDirectory(), "shallow").exists());
             result.put("historiesUnrelated", historiesUnrelated);
             result.put("remotes", remotes);
             result.put("ahead", ahead);
@@ -359,15 +369,15 @@ public class GitBridgePlugin extends Plugin {
         execute(call, () -> {
             try (Git git = openGit(call)) {
                 JSArray files = call.getArray("files");
+                boolean updateOnly = call.getBoolean("updateOnly", false);
                 if (files == null || files.length() == 0) {
-                    git.add().addFilepattern(".").call();
-                    // JGit's add command handles new/modified files; update mode is also needed for tracked deletions.
+                    if (!updateOnly) git.add().addFilepattern(".").call();
                     git.add().setUpdate(true).addFilepattern(".").call();
                 } else for (int i = 0; i < files.length(); i++) {
                     String path = files.getString(i);
                     if (path != null && !path.trim().isEmpty()) {
                         File target = new File(git.getRepository().getWorkTree(), path);
-                        if (target.exists()) git.add().addFilepattern(path).call();
+                        if (!updateOnly && target.exists()) git.add().addFilepattern(path).call();
                         git.add().setUpdate(true).addFilepattern(path).call();
                     }
                 }
@@ -383,8 +393,14 @@ public class GitBridgePlugin extends Plugin {
         execute(call, () -> {
             try (Git git = openGit(call)) {
                 String message = call.getString("message");
-                if (message == null || message.trim().isEmpty()) throw new IllegalArgumentException("A commit message is required.");
+                boolean amend = call.getBoolean("amend", false);
                 Repository repo = git.getRepository();
+                if ((message == null || message.trim().isEmpty()) && amend && call.getBoolean("noEdit", false)) {
+                    ObjectId head = repo.resolve(Constants.HEAD);
+                    if (head == null) throw new IllegalStateException("There is no previous commit to amend.");
+                    try (RevWalk walk = new RevWalk(repo)) { message = walk.parseCommit(head).getFullMessage(); }
+                }
+                if (message == null || message.trim().isEmpty()) throw new IllegalArgumentException("A commit message is required.");
                 String name = repo.getConfig().getString("user", null, "name");
                 String email = repo.getConfig().getString("user", null, "email");
                 boolean saveIdentity = false;
@@ -419,8 +435,8 @@ public class GitBridgePlugin extends Plugin {
                 }
                 if (saveIdentity) repo.getConfig().save();
                 Status status = git.status().call();
-                if (status.getAdded().isEmpty() && status.getChanged().isEmpty() && status.getRemoved().isEmpty()) throw new IllegalStateException("There is nothing staged to commit. Stage changes first.");
-                git.commit().setMessage(message.trim()).setAuthor(new PersonIdent(name, email)).setCommitter(new PersonIdent(name, email)).call();
+                if (!amend && status.getAdded().isEmpty() && status.getChanged().isEmpty() && status.getRemoved().isEmpty()) throw new IllegalStateException("There is nothing staged to commit. Stage changes first.");
+                git.commit().setAmend(amend).setMessage(message.trim()).setAuthor(new PersonIdent(name, email)).setCommitter(new PersonIdent(name, email)).call();
             }
             JSObject result = inspectFolder(directory(call));
             result.put("message", "Commit created successfully.");
@@ -495,7 +511,10 @@ public class GitBridgePlugin extends Plugin {
                 String strategy = call.getString("strategy", "merge");
                 org.eclipse.jgit.api.PullCommand command = git.pull().setRebase("rebase".equalsIgnoreCase(strategy));
                 String requestedRemote = call.getString("remote");
+                String requestedBranch = call.getString("branch");
                 if (requestedRemote != null && !requestedRemote.trim().isEmpty()) command.setRemote(requestedRemote.trim());
+                if (requestedBranch != null && !requestedBranch.trim().isEmpty()) command.setRemoteBranchName(requestedBranch.trim());
+                if (call.getBoolean("ffOnly", false)) command.setFastForward(org.eclipse.jgit.api.MergeCommand.FastForwardMode.FF_ONLY);
                 CredentialsProvider cp = credentials(call); if (cp != null) command.setCredentialsProvider(cp);
                 pull = command.call();
             }
@@ -521,12 +540,11 @@ public class GitBridgePlugin extends Plugin {
                 if (remote == null || remote.trim().isEmpty()) remote = configuredRemote == null || configuredRemote.trim().isEmpty() ? "origin" : configuredRemote.trim();
                 boolean force = call.getBoolean("force", false);
                 String requestedBranch = call.getString("branch");
-                if (requestedBranch != null && !requestedBranch.trim().isEmpty() && !requestedBranch.trim().equals(branch)) {
-                    throw new IllegalArgumentException("Git Center currently publishes only the checked-out branch. Switch to " + requestedBranch.trim() + " first, then run git push.");
-                }
-                String targetBranch = branch;
-                if ((requestedBranch == null || requestedBranch.trim().isEmpty()) && remote.equals(configuredRemote) && configuredMerge != null && configuredMerge.startsWith(Constants.R_HEADS)) targetBranch = configuredMerge.substring(Constants.R_HEADS.length());
-                PushCommand command = git.push().setRemote(remote).setRefSpecs(new RefSpec("HEAD:refs/heads/" + targetBranch)).setForce(force);
+                String requestedRefspec = call.getString("refspec");
+                String targetBranch = requestedBranch != null && !requestedBranch.trim().isEmpty() ? requestedBranch.trim() : branch;
+                if ((requestedRefspec == null || requestedRefspec.trim().isEmpty()) && (requestedBranch == null || requestedBranch.trim().isEmpty()) && remote.equals(configuredRemote) && configuredMerge != null && configuredMerge.startsWith(Constants.R_HEADS)) targetBranch = configuredMerge.substring(Constants.R_HEADS.length());
+                String refspecValue = requestedRefspec != null && !requestedRefspec.trim().isEmpty() ? requestedRefspec.trim() : (requestedBranch != null && !requestedBranch.trim().isEmpty() ? "refs/heads/" + targetBranch + ":refs/heads/" + targetBranch : "HEAD:refs/heads/" + targetBranch);
+                PushCommand command = git.push().setRemote(remote).setRefSpecs(new RefSpec(refspecValue)).setForce(force);
                 CredentialsProvider cp = credentials(call); if (cp != null) command.setCredentialsProvider(cp);
                 Iterable<PushResult> results = command.call();
                 List<String> updates = new ArrayList<>();
@@ -540,7 +558,7 @@ public class GitBridgePlugin extends Plugin {
                         }
                     }
                 }
-                if (successful && call.getBoolean("setUpstream", false)) {
+                if (successful && call.getBoolean("setUpstream", false) && targetBranch.equals(branch)) {
                     git.getRepository().getConfig().setString("branch", branch, "remote", remote);
                     git.getRepository().getConfig().setString("branch", branch, "merge", "refs/heads/" + targetBranch);
                     git.getRepository().getConfig().save();
@@ -599,10 +617,24 @@ public class GitBridgePlugin extends Plugin {
                     boolean force = call.getBoolean("force", false);
                     if (name.equals(git.getRepository().getBranch())) throw new IllegalStateException("Switch away from the current branch before deleting it.");
                     git.branchDelete().setBranchNames(name.trim()).setForce(force).call();
+                } else if ("rename".equals(action)) {
+                    String oldName = call.getString("oldName");
+                    String newName = call.getString("newName");
+                    if (newName == null || newName.trim().isEmpty()) throw new IllegalArgumentException("A new branch name is required.");
+                    if (oldName == null || oldName.trim().isEmpty()) oldName = git.getRepository().getBranch();
+                    git.branchRename().setOldName(oldName.trim()).setNewName(newName.trim()).call();
+                } else if ("copy".equals(action)) {
+                    String oldName = call.getString("oldName");
+                    String newName = call.getString("newName");
+                    if (oldName == null || newName == null || oldName.trim().isEmpty() || newName.trim().isEmpty()) throw new IllegalArgumentException("Both old and new branch names are required.");
+                    Ref source = git.getRepository().findRef(Constants.R_HEADS + oldName.trim());
+                    if (source == null) throw new IllegalStateException("Source branch not found: " + oldName);
+                    git.branchCreate().setName(newName.trim()).setStartPoint(source.getObjectId()).call();
                 }
                 JSArray branches = new JSArray();
                 org.eclipse.jgit.api.ListBranchCommand listCommand = git.branchList();
-                if (call.getBoolean("all", false)) listCommand.setListMode(org.eclipse.jgit.api.ListBranchCommand.ListMode.ALL);
+                if (call.getBoolean("remoteOnly", false)) listCommand.setListMode(org.eclipse.jgit.api.ListBranchCommand.ListMode.REMOTE);
+                else if (call.getBoolean("all", false)) listCommand.setListMode(org.eclipse.jgit.api.ListBranchCommand.ListMode.ALL);
                 for (Ref ref : listCommand.call()) {
                     String fullRefName = ref.getName();
                     boolean remoteBranch = fullRefName.startsWith(Constants.R_REMOTES);
@@ -715,9 +747,17 @@ public class GitBridgePlugin extends Plugin {
             JSArray files = call.getArray("files");
             if (files == null || files.length() == 0) throw new IllegalArgumentException("At least one explicit file path is required for restore.");
             try (Git git = openGit(call)) {
+                String stage = call.getString("stage");
                 for (int i = 0; i < files.length(); i++) {
                     String path = files.getString(i);
-                    if (path != null && !path.trim().isEmpty()) git.checkout().addPath(path).call();
+                    if (path != null && !path.trim().isEmpty()) {
+                        org.eclipse.jgit.api.CheckoutCommand checkout = git.checkout().addPath(path);
+                        String source = call.getString("source");
+                        if (source != null && !source.trim().isEmpty() && stage == null) checkout.setStartPoint(source.trim());
+                        if ("OURS".equals(stage)) checkout.setStage(org.eclipse.jgit.api.CheckoutCommand.Stage.OURS);
+                        else if ("THEIRS".equals(stage)) checkout.setStage(org.eclipse.jgit.api.CheckoutCommand.Stage.THEIRS);
+                        checkout.call();
+                    }
                 }
             }
             JSObject result = inspectFolder(directory(call)); result.put("message", "Restored selected working files from the index."); return result;
@@ -787,6 +827,124 @@ public class GitBridgePlugin extends Plugin {
                 result.put("message", entries.length() == 0 ? "No local reflog entries are available." : "Read recent local HEAD movements. No references or files were changed.");
                 return result;
             }
+        });
+    }
+
+
+    @PluginMethod
+    public void advanced(PluginCall call) {
+        execute(call, () -> {
+            String operation = call.getString("operation", "");
+            try (Git git = openGit(call)) {
+                Repository repo = git.getRepository();
+                if ("branch-rename".equals(operation)) {
+                    String oldName = call.getString("oldName");
+                    String newName = call.getString("newName");
+                    if (oldName == null || oldName.trim().isEmpty()) oldName = repo.getBranch();
+                    if (newName == null || newName.trim().isEmpty()) throw new IllegalArgumentException("A new branch name is required.");
+                    git.branchRename().setOldName(oldName.trim()).setNewName(newName.trim()).call();
+                } else if ("branch-copy".equals(operation)) {
+                    String oldName = call.getString("oldName"), newName = call.getString("newName");
+                    Ref source = repo.findRef(Constants.R_HEADS + oldName);
+                    if (source == null) throw new IllegalStateException("Source branch not found: " + oldName);
+                    git.branchCreate().setName(newName).setStartPoint(source.getObjectId()).call();
+                } else if ("remote-remove".equals(operation)) {
+                    String name = call.getString("name");
+                    if (name == null || repo.getConfig().getString("remote", name, "url") == null) throw new IllegalArgumentException("Remote not found: " + name);
+                    repo.getConfig().unsetSection("remote", name);
+                    for (String branchName : repo.getConfig().getSubsections("branch")) {
+                        if (name.equals(repo.getConfig().getString("branch", branchName, "remote"))) {
+                            repo.getConfig().unset("branch", branchName, "remote");
+                            repo.getConfig().unset("branch", branchName, "merge");
+                        }
+                    }
+                    repo.getConfig().save();
+                } else if ("remote-rename".equals(operation)) {
+                    String oldName = call.getString("oldName"), newName = call.getString("newName");
+                    if (oldName == null || newName == null || oldName.trim().isEmpty() || newName.trim().isEmpty()) throw new IllegalArgumentException("Both remote names are required.");
+                    RemoteConfig oldRemote = new RemoteConfig(repo.getConfig(), oldName.trim());
+                    if (oldRemote.getURIs().isEmpty()) throw new IllegalArgumentException("Remote not found: " + oldName);
+                    if (repo.getConfig().getString("remote", newName.trim(), "url") != null) throw new IllegalStateException("Remote already exists: " + newName);
+                    repo.getConfig().setStringList("remote", newName.trim(), "url", oldRemote.getURIs().stream().map(URIish::toString).collect(java.util.stream.Collectors.toList()));
+                    if (!oldRemote.getPushURIs().isEmpty()) repo.getConfig().setStringList("remote", newName.trim(), "pushurl", oldRemote.getPushURIs().stream().map(URIish::toString).collect(java.util.stream.Collectors.toList()));
+                    repo.getConfig().setStringList("remote", newName.trim(), "fetch", oldRemote.getFetchRefSpecs().stream().map(RefSpec::toString).collect(java.util.stream.Collectors.toList()));
+                    if (!oldRemote.getPushRefSpecs().isEmpty()) repo.getConfig().setStringList("remote", newName.trim(), "push", oldRemote.getPushRefSpecs().stream().map(RefSpec::toString).collect(java.util.stream.Collectors.toList()));
+                    repo.getConfig().unsetSection("remote", oldName.trim());
+                    for (String branchName : repo.getConfig().getSubsections("branch")) if (oldName.trim().equals(repo.getConfig().getString("branch", branchName, "remote"))) repo.getConfig().setString("branch", branchName, "remote", newName.trim());
+                    repo.getConfig().save();
+                } else if ("remote-get-url".equals(operation)) {
+                    String remote = call.getString("name", "origin");
+                    String key = call.getBoolean("push", false) ? "pushurl" : "url";
+                    String value = repo.getConfig().getString("remote", remote, key);
+                    JSObject result = inspectFolder(directory(call)); result.put("remoteUrlResult", value == null ? "" : value); return result;
+                } else if ("reset".equals(operation)) {
+                    String mode = call.getString("mode", "mixed").toUpperCase();
+                    org.eclipse.jgit.api.ResetCommand.ResetType type = org.eclipse.jgit.api.ResetCommand.ResetType.valueOf(mode);
+                    git.reset().setMode(type).setRef(call.getString("ref", Constants.HEAD)).call();
+                } else if ("clean".equals(operation)) {
+                    boolean dryRun = call.getBoolean("dryRun", false);
+                    org.eclipse.jgit.api.CleanCommand clean = git.clean().setCleanDirectories(call.getBoolean("directories", false)).setDryRun(dryRun).setForce(!dryRun);
+                    if (call.getBoolean("ignored", false)) clean.setIgnore(false);
+                    Set<String> removed = clean.call();
+                    JSObject result = inspectFolder(directory(call)); result.put("cleanedPaths", strings(removed)); result.put("dryRun", dryRun); result.put("message", dryRun ? "Clean preview generated; no files were deleted." : "Untracked paths cleaned."); return result;
+                } else if ("rm".equals(operation)) {
+                    JSArray files = call.getArray("files");
+                    if (files == null || files.length() == 0) throw new IllegalArgumentException("Specify at least one path.");
+                    org.eclipse.jgit.api.RmCommand rm = git.rm().setCached(call.getBoolean("cached", false));
+                    for (int i = 0; i < files.length(); i++) { String path = files.getString(i); if (path != null && !path.trim().isEmpty()) rm.addFilepattern(path); }
+                    rm.call();
+                } else if ("cherry-pick".equals(operation)) {
+                    String revision = call.getString("revision");
+                    ObjectId target = revision == null ? null : repo.resolve(revision);
+                    if (target == null) throw new IllegalArgumentException("Commit or reference not found: " + revision);
+                    org.eclipse.jgit.api.CherryPickResult result = git.cherryPick().include(target).call();
+                    JSObject state = inspectFolder(directory(call)); state.put("operationStatus", result.getStatus().name()); state.put("successful", result.getStatus() == org.eclipse.jgit.api.CherryPickResult.CherryPickStatus.OK); return state;
+                } else if ("revert".equals(operation)) {
+                    String revision = call.getString("revision");
+                    ObjectId target = revision == null ? null : repo.resolve(revision);
+                    if (target == null) throw new IllegalArgumentException("Commit or reference not found: " + revision);
+                    org.eclipse.jgit.api.RevertCommand result = git.revert().include(target);
+                    RevCommit reverted = result.call();
+                    JSObject state = inspectFolder(directory(call)); state.put("revertedCommit", reverted == null ? "" : reverted.getName()); return state;
+                } else if ("config-get".equals(operation)) {
+                    String key = call.getString("key", "");
+                    String[] parts = key.split("\\.", 3);
+                    String value = "";
+                    if (parts.length == 2) value = repo.getConfig().getString(parts[0], null, parts[1]);
+                    else if (parts.length == 3) value = repo.getConfig().getString(parts[0], parts[1], parts[2]);
+                    JSObject state = inspectFolder(directory(call)); state.put("configKey", key); state.put("configValue", value == null ? "" : value); return state;
+                } else if ("config-list".equals(operation)) {
+                    List<String> values = new ArrayList<>();
+                    for (String section : repo.getConfig().getSections()) {
+                        for (String subsection : repo.getConfig().getSubsections(section)) {
+                            for (String key : repo.getConfig().getNames(section, subsection)) {
+                                String value = repo.getConfig().getString(section, subsection, key);
+                                if ("url".equals(key) || "pushurl".equals(key)) value = value == null ? "" : value.replaceAll("(?i)(https?://)[^/@\\s:]+:[^/@\\s]+@", "$1[credentials]@");
+                                values.add(section + "." + subsection + "." + key + "=" + (value == null ? "" : value));
+                            }
+                        }
+                        for (String key : repo.getConfig().getNames(section)) values.add(section + "." + key + "=" + repo.getConfig().getString(section, null, key));
+                    }
+                    JSObject state = inspectFolder(directory(call)); state.put("configEntries", strings(values)); return state;
+                } else if ("tag-list".equals(operation)) {
+                    JSArray tags = new JSArray();
+                    for (Ref ref : git.tagList().call()) { JSObject item = new JSObject(); item.put("name", Repository.shortenRefName(ref.getName())); item.put("id", ref.getObjectId() == null ? "" : ref.getObjectId().name()); tags.put(item); }
+                    JSObject state = inspectFolder(directory(call)); state.put("tags", tags); return state;
+                } else if ("tag-create".equals(operation)) {
+                    String name = call.getString("name");
+                    if (name == null || name.trim().isEmpty()) throw new IllegalArgumentException("A tag name is required.");
+                    org.eclipse.jgit.api.TagCommand tag = git.tag().setName(name.trim()).setAnnotated(call.getBoolean("annotated", false));
+                    String message = call.getString("message"); if (message != null && !message.trim().isEmpty()) tag.setMessage(message.trim());
+                    tag.call();
+                } else if ("tag-delete".equals(operation)) {
+                    String name = call.getString("name");
+                    if (name == null || name.trim().isEmpty()) throw new IllegalArgumentException("A tag name is required.");
+                    git.tagDelete().setTags(name.trim()).call();
+                } else {
+                    throw new IllegalArgumentException("Git operation is not implemented by the Android engine: " + operation);
+                }
+            }
+            JSObject result = inspectFolder(directory(call)); result.put("message", "Git operation completed: " + operation); return result;
         });
     }
 
