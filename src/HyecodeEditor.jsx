@@ -820,7 +820,6 @@ const HyecodeEditor = ({
     const next = { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd }
     selectionRef.current = next
     setSelection(next)
-    if (gutterRef.current) gutterRef.current.scrollTop = scroll.top
   }
   const handleScroll = event => {
     const target = event.currentTarget
@@ -966,7 +965,7 @@ const HyecodeEditor = ({
   return (
     <div className={`hyecode-editor ${showMinimap ? 'has-minimap' : ''} ${selectionMode ? 'selection-mode' : ''}`} ref={rootRef} data-language={language} data-fold-ranges={foldingRanges.length} style={{ gridTemplateColumns: `${gutterWidth}px minmax(0, 1fr)` }}>
       <div className="hye-editor-gutter" ref={gutterRef}>
-        <div className="hye-editor-gutter-inner" style={{ transform: `translateY(${-scroll.top}px)` }}>
+        <div className="hye-editor-gutter-inner">
           {gutterRows.map((row, index) => <div className={`hye-editor-gutter-line ${activePosition.lineNumber === row.number || (row.collapsed && row.range && activePosition.lineNumber >= row.range.startLine && activePosition.lineNumber <= row.range.endLine) ? 'active' : ''}`} key={`${row.number}-${index}`} style={{ height: lineHeight * row.wraps, lineHeight: `${lineHeight}px` }} onMouseDown={event => { if (event.target.closest('button')) return; event.preventDefault(); const offset = positionToOffset(draftRef.current, { lineNumber: row.number, column: 1 }); setSelectionOffsets(offset, positionToOffset(draftRef.current, { lineNumber: row.number, column: draftRef.current.split('\n')[row.number - 1].length + 1 }), true) }}>{row.range && <button className={`hye-fold-toggle ${row.collapsed ? 'collapsed' : ''}`} title={row.collapsed ? 'Expand this block' : 'Fold this block'} aria-label={row.collapsed ? 'Expand code block' : 'Fold code block'} onMouseDown={event => event.preventDefault()} onClick={event => { event.stopPropagation(); toggleFoldRange(row.range) }}>{row.collapsed ? '›' : '⌄'}</button>}<span>{row.number}</span></div>)}
         </div>
       </div>

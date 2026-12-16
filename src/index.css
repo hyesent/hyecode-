@@ -2216,3 +2216,55 @@ input, textarea, select {
 @keyframes hyeZipProgress { from { width:18%; } to { width:88%; } }
 
 .hye-editor-shell .hyecode-editor.selection-mode .hye-editor-input { user-select:text; -webkit-user-select:text; touch-action:pan-x pan-y; }
+
+/* Compact mobile Explorer actions: keep the tree readable and move operations into a glass menu. */
+.hye-editor-shell .tree-actions { opacity: 1 !important; }
+.hye-editor-shell .tree-more-button {
+  display: inline-grid; place-items: center; flex: 0 0 27px; width: 27px; height: 27px;
+  padding: 0; border: 1px solid transparent; border-radius: 8px;
+  color: #91a0b4; background: transparent; cursor: pointer; touch-action: manipulation;
+}
+.hye-editor-shell .tree-more-button:active,
+.hye-editor-shell .tree-more-button:focus-visible { color: #dceaff; background: rgba(113,155,207,.13); border-color: rgba(142,177,220,.2); outline: none; }
+.hye-editor-shell .tree-action-overlay { z-index: 3100; }
+.hye-editor-shell .tree-action-modal {
+  width: min(310px, calc(100vw - 36px)); overflow: hidden; color: #e7edf7;
+  background: linear-gradient(145deg, rgba(27,34,46,.96), rgba(12,16,24,.97));
+  border: 1px solid rgba(163,185,216,.2); border-radius: 18px;
+  box-shadow: 0 22px 70px rgba(0,0,0,.62), inset 0 1px rgba(255,255,255,.07);
+  backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px);
+}
+.hye-editor-shell .tree-action-modal-head { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:14px 14px 12px; border-bottom:1px solid rgba(166,185,213,.12); }
+.hye-editor-shell .tree-action-modal-file { display:flex; align-items:center; gap:10px; min-width:0; }
+.hye-editor-shell .tree-action-modal-file-icon { display:grid; place-items:center; width:34px; height:34px; flex:0 0 34px; border-radius:11px; color:#a9cafa; background:rgba(102,151,211,.13); border:1px solid rgba(142,181,229,.15); }
+.hye-editor-shell .tree-action-modal-file > span:last-child { display:grid; gap:3px; min-width:0; }
+.hye-editor-shell .tree-action-modal-file strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; font-weight:650; }
+.hye-editor-shell .tree-action-modal-file small { color:#8291a6; font-size:9px; letter-spacing:.04em; text-transform:uppercase; }
+.hye-editor-shell .tree-action-modal-close { display:grid; place-items:center; width:29px; height:29px; flex:0 0 29px; padding:0; color:#9ba9bb; background:rgba(255,255,255,.045); border:1px solid rgba(255,255,255,.07); border-radius:9px; }
+.hye-editor-shell .tree-action-modal-list { display:grid; gap:3px; padding:7px; }
+.hye-editor-shell .tree-action-modal-list button { display:flex; align-items:center; gap:12px; min-height:43px; padding:0 11px; color:#cbd6e5; background:transparent; border:1px solid transparent; border-radius:10px; text-align:left; font-size:12px; }
+.hye-editor-shell .tree-action-modal-list button svg { color:#91b9e8; flex:0 0 auto; }
+.hye-editor-shell .tree-action-modal-list button:active { background:rgba(117,159,211,.12); border-color:rgba(142,181,229,.12); }
+.hye-editor-shell .tree-action-modal-list button.danger { color:#ffaaa5; }
+.hye-editor-shell .tree-action-modal-list button.danger svg { color:#ff918a; }
+
+/* Gutter readability and subtle row guides (the continuous vertical divider remains). */
+.hye-editor-shell .hye-editor-gutter { border-right-color:rgba(137,157,184,.28); }
+.hye-editor-shell .hye-editor-gutter-line { color:#788496; border-bottom:1px solid rgba(132,151,177,.075); }
+.hye-editor-shell .hye-editor-gutter-line > span { min-width:18px; padding-right:1px; color:inherit; font-variant-numeric:tabular-nums; }
+.hye-editor-shell .hye-editor-gutter-line.active { color:#c0cad8; }
+.hye-editor-shell .hye-editor-highlight {
+  background-image:repeating-linear-gradient(to bottom, transparent 0, transparent calc(1.4em - 1px), rgba(132,151,177,.075) calc(1.4em - 1px), rgba(132,151,177,.075) 1.4em);
+  background-position:0 8px;
+}
+.hye-editor-shell .hye-editor-gutter-inner { min-height:100%; }
+
+/* Slightly reduce the floating tool dock without shrinking its touch targets excessively. */
+.hye-editor-shell .compact-floating-nav { gap:2px; padding:7px 9px; border-radius:28px; }
+.hye-editor-shell .compact-floating-nav > button { width:42px; height:42px; min-width:42px; }
+.hye-editor-shell .compact-floating-nav > button svg { width:20px; height:20px; }
+@media (max-width:380px) {
+  .hye-editor-shell .compact-floating-nav { gap:0; padding:6px 7px; }
+  .hye-editor-shell .compact-floating-nav > button { width:39px; height:40px; min-width:39px; }
+  .hye-editor-shell .compact-floating-nav > button svg { width:19px; height:19px; }
+}
