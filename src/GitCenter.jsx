@@ -48,6 +48,14 @@ function operationResponse(action, result) {
   if (action === 'branches') return (result.branches || []).map(branch => `${branch.current ? '* ' : '  '}${branch.name}`).join('\n') || 'No local branches found.'
   if (action === 'stash' && result.stashes) return result.stashes.map((stash, index) => `${index}: ${stash.message} · ${stash.id.slice(0, 8)}`).join('\n') || 'No stashes are stored.'
   if (action === 'push' && result.updates?.length) return `${result.message}\n${result.updates.join('\n')}`
+  if (action === 'advanced') {
+    if (result.cleanedPaths) return `${result.message}\n${result.cleanedPaths.map(path => `  ${path}`).join('\n') || '(no matching untracked paths)'}\n\n${statusResponse(result)}`
+    if (result.tags) return result.tags.map(tag => `${tag.name}  ${String(tag.id || '').slice(0, 8)}`).join('\n') || 'No tags found.'
+    if (result.configEntries) return result.configEntries.join('\n') || 'No repository configuration entries found.'
+    if (result.configKey !== undefined) return `${result.configKey} = ${result.configValue || '(not set)'}`
+    if (result.remoteUrlResult !== undefined) return result.remoteUrlResult || 'No URL is configured for that remote.'
+    if (result.operationStatus) return `${result.message || result.operationStatus} · ${result.operationStatus}\n\n${statusResponse(result)}`
+  }
   const extras = [result.mergeStatus, result.rebaseStatus].filter(Boolean).join(' · ')
   return `${result.message || 'Git operation completed.'}${extras ? `\n${extras}` : ''}\n\n${statusResponse(result)}`
 }
@@ -220,7 +228,7 @@ export default function GitCenter({ workspacePath, githubToken, githubUser, gith
     switch (parsed.action) {
       case 'init': return GitBridge.init(args)
       case 'inspect': return GitBridge.inspect(args)
-      case 'stage': return GitBridge.stage(args)
+      case 'stage': return GitBridge.stage({ ...args, updateOnly: parsed.payload?.updateOnly || false })
       case 'unstage': return GitBridge.unstage(args)
       case 'restore': return GitBridge.restore(args)
       case 'commit': return GitBridge.commit(args)
@@ -237,6 +245,7 @@ export default function GitCenter({ workspacePath, githubToken, githubUser, gith
       case 'diff': return GitBridge.diff(args)
       case 'log': return GitBridge.log(args)
       case 'reflog': return GitBridge.reflog(args)
+      case 'advanced': return GitBridge.advanced(args)
       default: throw new Error('This Git operation has no native implementation. Nothing was executed.')
     }
   }
