@@ -629,7 +629,7 @@ public class GitBridgePlugin extends Plugin {
                     if (oldName == null || newName == null || oldName.trim().isEmpty() || newName.trim().isEmpty()) throw new IllegalArgumentException("Both old and new branch names are required.");
                     Ref source = git.getRepository().findRef(Constants.R_HEADS + oldName.trim());
                     if (source == null) throw new IllegalStateException("Source branch not found: " + oldName);
-                    git.branchCreate().setName(newName.trim()).setStartPoint(source.getObjectId()).call();
+                    git.branchCreate().setName(newName.trim()).setStartPoint(source.getObjectId().name()).call();
                 }
                 JSArray branches = new JSArray();
                 org.eclipse.jgit.api.ListBranchCommand listCommand = git.branchList();
@@ -847,7 +847,7 @@ public class GitBridgePlugin extends Plugin {
                     String oldName = call.getString("oldName"), newName = call.getString("newName");
                     Ref source = repo.findRef(Constants.R_HEADS + oldName);
                     if (source == null) throw new IllegalStateException("Source branch not found: " + oldName);
-                    git.branchCreate().setName(newName).setStartPoint(source.getObjectId()).call();
+                    git.branchCreate().setName(newName).setStartPoint(source.getObjectId().name()).call();
                 } else if ("remote-remove".equals(operation)) {
                     String name = call.getString("name");
                     if (name == null || repo.getConfig().getString("remote", name, "url") == null) throw new IllegalArgumentException("Remote not found: " + name);
